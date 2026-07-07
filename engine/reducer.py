@@ -56,17 +56,26 @@ class Reducer:
             self.reduce(e)
 
     def rebuild(self, from_seq: int = 0, as_of_recorded: Optional[str] = None):
-        """Truncate the projection and replay the log in order (§7.3, I3)."""
+        """Truncate the projection and replay the log in order (§7.3, I3).
+
+        Uses iter_events_since for memory-safe batched streaming — never holds
+        the full event store in memory (critical for 394k+ event stores on a
+        7.7GB box)."""
         self.store.truncate_projection()
         if as_of_recorded:
-            events = [e for e in self.store.get_events_as_of(as_of_recorded) if e["seq"] > from_seq]
+            stream = (e for e in self.store.get_events_as_of(as_of_recorded) if e["seq"] > from_seq)
         else:
-            events = self.store.get_events_since(from_seq)
-        for e in events:
+            stream = self.store.iter_events_since(from_seq)
+        count = 0
+        max_seq = 0
+        for e in stream:
             self.reduce(e)
-        if events:
-            self.store.set_projection_seq(max(e["seq"] for e in events))
-        logger.info("Rebuilt projection from %d events", len(events))
+            count += 1
+            if e["seq"] > max_seq:
+                max_seq = e["seq"]
+        if count:
+            self.store.set_projection_seq(max_seq)
+        logger.info("Rebuilt projection from %d events", count)
 
     # -- handlers ----------------------------------------------------------
 
