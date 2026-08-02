@@ -6,6 +6,7 @@ Provides endpoints for status, store counts, embedding coverage, and processing.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -40,35 +41,128 @@ def _count(db_path: Path, table: str, where: str = "") -> int:
 
 
 def _get_embedding_stats(db_path: Path) -> Dict[str, Any]:
-    """Return embedding coverage for every content table."""
+    """Return embedding coverage for every content table.
+
+    Mirrors the actual embedding pipeline (see scripts/enrich_embeddings.py and
+    chronicle_daily_embed.py):
+      - documents: rows with an abstract -> memory_vectors kind='document'
+      - notes/episodes/facts: ONLY status='active' rows are embedded
+      - events: type='observed' rows; vectors live in observed_vectors, NOT
+        memory_vectors (so the old kind='event' count was always 0)
+      - entities: not part of the embedding pipeline
+    Percentages are capped at 100 (some events accrue >1 vector over time).
+    """
     stats: Dict[str, Any] = {}
     try:
         conn = sqlite3.connect(str(db_path), timeout=10)
-        for table, kind in [
-            ("documents", "document"),
-            ("notes", "note"),
-            ("episodes", "episode"),
-            ("facts", "fact"),
-            ("events", "event"),
-            ("entities", "entity"),
-        ]:
-            total = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        # (key, total_query, embedded_query)
+        queries = [
+            ("document",
+             "SELECT COUNT(*) FROM documents WHERE abstract IS NOT NULL",
+             "SELECT COUNT(*) FROM memory_vectors WHERE kind='document'"),
+            ("note",
+             "SELECT COUNT(*) FROM notes WHERE status='active'",
+             "SELECT COUNT(*) FROM memory_vectors WHERE kind='note'"),
+            ("episode",
+             "SELECT COUNT(*) FROM episodes WHERE status='active'",
+             "SELECT COUNT(*) FROM memory_vectors WHERE kind='episode'"),
+            ("fact",
+             "SELECT COUNT(*) FROM facts WHERE status='active'",
+             "SELECT COUNT(*) FROM memory_vectors WHERE kind='fact'"),
+            ("event",
+             "SELECT COUNT(*) FROM events WHERE type='observed'",
+             "SELECT COUNT(DISTINCT event_id) FROM observed_vectors"),
+        ]
+        for kind, total_q, emb_q in queries:
+            total = conn.execute(total_q).fetchone()[0]
             if total == 0:
                 stats[kind] = {"total": 0, "embedded": 0, "pct": 0}
                 continue
-            # For entities the id column is belief_id, matching memory_vectors.belief_id.
-            # For events the id column is event_id, matching memory_vectors.belief_id.
-            # For documents the id column is id, matching memory_vectors.belief_id.
-            # All other tables also align on belief_id == belief_id.
-            embedded = conn.execute(
-                "SELECT COUNT(*) FROM memory_vectors WHERE kind = ?", (kind,)
-            ).fetchone()[0]
-            pct = int(round((embedded / total) * 100))
+            embedded = conn.execute(emb_q).fetchone()[0]
+            embedded = min(embedded, total)  # can't embed more items than exist
+            pct = min(100, int(round((embedded / total) * 100)))
             stats[kind] = {"total": total, "embedded": embedded, "pct": pct}
+        # Entities are not embedded by the current pipeline.
+        stats["entity"] = {"total": 0, "embedded": 0, "pct": 0}
         conn.close()
     except Exception as e:
         log.warning("embedding stats failed: %s", e)
     return stats
+
+
+_VERB = {
+    "observed": "Remembered",
+    "asserted": "Asserted",
+    "retracted": "Retracted",
+    "extracted": "Extracted",
+    "curated": "Curated",
+    "embedded": "Embedded",
+    "updated": "Updated",
+    "corrected": "Corrected",
+    "signal": "Signalled",
+}
+
+
+def _summarize_event(kind: str, payload) -> str:
+    """Build a short human-readable summary of what an event recorded.
+
+    Extracts content from the payload fields that various event types use:
+      - asserted/signal events store their primary text in ``body``
+      - observed events use ``excerpt``
+      - other historical tables use ``text`` / ``value`` / ``summary`` / ``content`` / ``note``
+    When no direct text is found, falls back to structured fields to say WHAT
+    happened: kind for asserted, signal_type for signals, action+target for observed.
+    """
+    if not isinstance(payload, dict):
+        try:
+            payload = json.loads(payload) if isinstance(payload, str) else {}
+        except Exception:
+            payload = {}
+    # Direct text — body first since it's the primary field for asserted/signal
+    text = (
+        payload.get("body")
+        or payload.get("excerpt")
+        or payload.get("text")
+        or payload.get("value")
+        or payload.get("summary")
+        or payload.get("content")
+        or payload.get("note")
+    )
+    if text:
+        s = str(text).replace("\n", " ").strip()
+        return s[:120] + ("…" if len(s) > 120 else "")
+    # Structured fallback — say WHAT happened even when there's no free-text body
+    if kind == "asserted":
+        sub_kind = payload.get("kind", "item")
+        key = payload.get("key", {})
+        if isinstance(key, dict):
+            title = key.get("title") or key.get("subject") or key.get("note_type") or ""
+        elif isinstance(key, str):
+            title = key
+        else:
+            title = ""
+        if title:
+            return f"Asserted {sub_kind} · {str(title)[:100]}"
+        return f"Asserted {sub_kind}"
+    if kind == "signal":
+        sig_type = payload.get("signal_type", "directive")
+        return f"Signal · {sig_type}"
+    if kind == "observed":
+        action = payload.get("action", "")
+        target = payload.get("target", "")
+        if action and target:
+            return f"{action} {target}"
+        if action:
+            return action
+    if payload.get("attribute") and payload.get("value"):
+        return f"{payload['attribute']}: {payload['value']}"
+    if payload.get("belief_id"):
+        return f"belief {payload['belief_id']}"
+    if payload.get("event_id"):
+        return f"event {payload['event_id']}"
+    if payload.get("entity_id"):
+        return f"entity {payload['entity_id']}"
+    return ""
 
 
 @router.get("/status")
@@ -84,6 +178,7 @@ def get_status():
         "notes": _count(db_path, "notes"),
         "procedures": _count(db_path, "procedures"),
         "entities": _count(db_path, "entities"),
+        "documents": _count(db_path, "documents"),
         "pending_jobs": _count(db_path, "curation_jobs", "status='pending'"),
     }
     return {
@@ -138,11 +233,27 @@ def get_recent(limit: int = Query(20, ge=1, le=100)):
         conn = sqlite3.connect(str(db_path), timeout=10)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT event_id AS id, type AS kind, recorded_at AS created_at, actor AS source FROM events ORDER BY seq DESC LIMIT ?",
+            "SELECT event_id AS id, type AS kind, recorded_at AS created_at, actor AS source, payload FROM events ORDER BY seq DESC LIMIT ?",
             (limit,),
         ).fetchall()
         conn.close()
-        return {"events": [dict(r) for r in rows], "count": len(rows)}
+        events = []
+        for r in rows:
+            d = dict(r)
+            try:
+                pl = json.loads(d["payload"]) if isinstance(d.get("payload"), str) else (d.get("payload") or {})
+            except Exception:
+                pl = {}
+            kind = d.get("kind") or "event"
+            d["summary"] = _summarize_event(kind, pl)
+            d["verb"] = _VERB.get(kind, kind.capitalize())
+            # Surface domain + confidence from payload for frontend chips
+            d["domain"] = pl.get("domain")
+            d["confidence"] = pl.get("confidence")
+            # For signal events, include signal_type for richer display
+            d["signal_type"] = pl.get("signal_type") if kind == "signal" else None
+            events.append(d)
+        return {"events": events, "count": len(events)}
     except Exception:
         return {"events": [], "count": 0}
 
