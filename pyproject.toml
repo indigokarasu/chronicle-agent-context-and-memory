@@ -1,21 +1,18 @@
-[build-system]
-requires = ["setuptools>=68.0", "wheel"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "chronicle-plugin"
-version = "5.12.0"
+version = "5.12.1"
 description = "Chronicle Plugins — event-sourced memory provider + memory-aware context engine for Hermes Agent"
 license = {text = "MIT"}
 requires-python = ">=3.9"
 dependencies = []
 
-[project.optional-dependencies]
-# BLAKE3-256 is the spec's content-addressing hash (§5.2). Without it the build
-# falls back to BLAKE2b-256 (set CHRONICLE_REQUIRE_BLAKE3=1 to require BLAKE3).
-hash = ["blake3>=0.4"]
-dev = ["pytest>=8.0", "blake3>=0.4"]
-
+# No [build-system] and no extras, on purpose. Hermes PM keeps a buildable
+# plugin's [project].name, so Chronicle enabled in two profiles put two
+# `chronicle-plugin` members in one uv workspace and `uv lock` failed (#63, #64).
+# Extras made PM ask for dependency consent even though Chronicle installs
+# nothing. Dev tools live in requirements-dev.txt; blake3 stays an optional
+# `pip install blake3`. `pip install -e .` still works through setuptools.
+#
 # Chronicle installs as a Hermes plugin via `hermes plugins install
 # indigokarasu/chronicle-agent-context-and-memory` (cloned to ~/.hermes/plugins/);
 # this metadata is for local dev installs (`pip install -e .`) and tooling.
