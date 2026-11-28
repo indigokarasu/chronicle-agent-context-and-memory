@@ -21,7 +21,7 @@ model they serve. If none is reachable, vector work is queued while full-text
 retrieval remains active. Set `model: hashing` or
 `CHRONICLE_EMBED_MODEL=hashing` to deliberately choose the offline embedder.
 
-Requires Python 3.9 or newer. The optional `blake3` package enables BLAKE3
+Requires Python 3.9 or newer. The optional `blake3` package (`pip install blake3`) enables BLAKE3
 content addressing; otherwise Chronicle uses BLAKE2b-256.
 
 ## Check that it works

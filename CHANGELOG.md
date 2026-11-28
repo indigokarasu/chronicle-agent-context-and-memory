@@ -3,7 +3,12 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
-## Unreleased — the README is a front door; the reference lives in docs/
+## 5.12.1
+
+**Fixes**
+
+- **Installing into a second profile failed with "Two workspace members are both named `chronicle-plugin`"** (#63, #64). `pyproject.toml` declared a `[build-system]`, and Hermes PM keeps a buildable plugin's `[project].name` in its uv workspace, so Chronicle enabled in two profiles gave `uv lock` two members with the same name. The build backend is gone; `pip install -e .` still works through setuptools.
+- **The install no longer asks to prepare Python dependencies.** Chronicle declares none, but its `hash` and `dev` extras made Hermes ask for consent, and answering no aborted the install with "dependency install declined". The extras are gone: dev tools are in `requirements-dev.txt`, and BLAKE3 stays an optional `pip install blake3`.
 
 **Docs**
 
