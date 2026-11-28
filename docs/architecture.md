@@ -36,7 +36,7 @@ print(core.retrieval.answer("where do I work?"))
 ```bash
 git clone https://github.com/indigokarasu/chronicle-agent-context-and-memory.git
 cd chronicle-agent-context-and-memory
-pip install -e ".[dev]"
+pip install -e . -r requirements-dev.txt
 /usr/bin/python3 -m pytest tests/ -q --ignore=tests/exercise/test_manual.py
 ruff check .
 ```

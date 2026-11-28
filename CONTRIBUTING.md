@@ -17,7 +17,7 @@ history and personal facts.
 ```bash
 git clone https://github.com/indigokarasu/chronicle-agent-context-and-memory.git
 cd chronicle-agent-context-and-memory
-python -m pip install -e ".[dev]"
+python -m pip install -e . -r requirements-dev.txt
 python -m pytest tests/ -q
 ruff check .
 ```
