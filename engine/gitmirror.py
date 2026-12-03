@@ -18,8 +18,10 @@ from pathlib import Path
 from typing import Optional
 
 try:
+    from . import hostsecret as _hostsecret
     from .paths import GIT_REL, expand_data_path, resolve_home
 except Exception:  # standalone tooling / pytest from the repo root
+    import hostsecret as _hostsecret
     from paths import GIT_REL, expand_data_path, resolve_home
 
 logger = logging.getLogger("chronicle.gitmirror")
@@ -121,7 +123,7 @@ class GitMirror:
         self.enabled = cfg.get("git.enabled", True)
         self.max_rows = cfg.get("git.max_commit_rows", 1000)
         self.max_batches = cfg.get("git.max_flush_batches", DEFAULT_MAX_FLUSH_BATCHES)
-        self.encryption_key = os.environ.get("CHRONICLE_GIT_ENCRYPTION_KEY") or cfg.get("git.encryption_key")
+        self.encryption_key = _hostsecret.get("CHRONICLE_GIT_ENCRYPTION_KEY") or cfg.get("git.encryption_key")
 
     def _encrypt_payload(self, text: str) -> str:
         """Client-side symmetric payload encryption for git mirror files if key is set."""
