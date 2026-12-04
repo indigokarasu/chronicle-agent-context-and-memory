@@ -26,6 +26,7 @@ try:
     from .forgetting import ForgettingEngine
     from .gitmirror import GitMirror
     from .health import HealthEngine
+    from . import hostsecret as _hostsecret
     from .hostmodel import HostModelRegistry
     from .interaction_patterns import InteractionPatternMiner
     from .learning import LearningLoop
@@ -51,6 +52,7 @@ except ImportError:  # direct module execution / standalone tooling
     from forgetting import ForgettingEngine
     from gitmirror import GitMirror
     from health import HealthEngine
+    import hostsecret as _hostsecret
     from hostmodel import HostModelRegistry
     from interaction_patterns import InteractionPatternMiner
     from learning import LearningLoop
@@ -221,7 +223,6 @@ class ChronicleCore:
         at all, and that is said at WARNING: running on the defaults while the
         file names another store or endpoint is otherwise invisible."""
         try:
-            import os
             p = Path(hermes_home) / "config.yaml"
             if p.exists():
                 try:
@@ -234,7 +235,7 @@ class ChronicleCore:
                 if isinstance(mem, dict):
                     mem = expand_env_refs(mem)
                     # Official env var takes precedence over any YAML value.
-                    env_key = (os.environ.get("CHRONICLE_EMBED_API_KEY") or "").strip()
+                    env_key = _hostsecret.get_str("CHRONICLE_EMBED_API_KEY")
                     if env_key:
                         import copy
                         mem = copy.deepcopy(mem)

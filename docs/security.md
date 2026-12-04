@@ -43,6 +43,28 @@ default to `false`. With them true, Chronicle logs one warning stating plainly t
 memory content is leaving the host, and the local-first guarantee no longer applies to
 that deployment.
 
+## Credentials come from the active profile
+
+Chronicle reads a credential by name in a few places: `CHRONICLE_EMBED_API_KEY`,
+`CHRONICLE_EMBED_MODEL`, `CHRONICLE_EMBED_BASE_URL`, `CHRONICLE_GIT_ENCRYPTION_KEY`, and
+any `${VAR}` or `${env:VAR}` reference in the `memory:` section of `config.yaml`. Since
+5.12.2 every one of them is read through Hermes' `get_secret`, so a gateway that serves
+several profiles gives each profile its own values. When Hermes serves several profiles
+and no profile scope is active, Chronicle treats the value as unset rather than reading
+the process environment. When Hermes serves one profile, Hermes falls back to the process
+environment, which is that profile's. Run outside Hermes (tests, the dashboard on its
+own), the process environment is used. A `${VAR}` reference that resolves to nothing is
+left as written, so a missing key shows up as a failed request, not as another
+profile's key.
+
+Chronicle reads no `.env` file and does not look inside the vault. The
+`chronicle_resolve_pointer` tool says what kind of reference a masked value is (an
+environment variable name or a saved-login handle) and checks neither. Saved logins are
+looked up through Hermes' own `browser_vault` tool.
+
+When the embeddings client or the LLM extractor sends an API key and the server answers
+with a redirect to a different scheme, host or port, the key is not sent on.
+
 ## Chronicle does not encrypt anything at rest
 
 Stated plainly because a previous release shipped `security.encrypt_at_rest:

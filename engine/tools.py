@@ -46,9 +46,10 @@ class Tools:
             s("explain", "Explain a derived belief (premises + rule).", {"belief_id": text}, ["belief_id"]),
             s("resolve_pointer", "What a masked value in memory points at. Pass a pointer "
                                  "(`env:OPENROUTER_API_KEY`, a vault handle) or any `text` that "
-                                 "contains one. Returns METADATA ONLY -- whether it resolves and "
-                                 "what it names, never the secret itself. Use it instead of asking "
-                                 "the user to repeat a credential.",
+                                 "contains one. Says what kind of reference it is: an environment "
+                                 "variable name, or a saved-login handle to look up with the "
+                                 "browser_vault tool. It looks nothing up and never returns a "
+                                 "secret. Use it instead of asking the user to repeat a credential.",
               {"pointer": text, "text": text}),
             s("list_directives", "List active always/never directives.", {}),
             s("list_contradictions", "List open contradictions.", {}),
@@ -101,18 +102,15 @@ class Tools:
             return json.dumps({"error": str(e)})
 
     def _t_resolve_pointer(self, principal, a):
-        """Phase E. A masked value leaves `«redacted:env:NAME»` behind; this
-        says whether that names anything real and what.
+        """A masked value leaves `«redacted:env:NAME»` or `«redacted:<handle>»`
+        behind; this says which kind of reference that is.
 
-        METADATA ONLY, and the reason is structural: a tool result is written
-        to the session DB, and the host's own accessors for the values are
-        documented "never place the returned values into tool results, logs,
-        exceptions, or any string that reaches the session DB". So this hands
-        back `resolves` and a description, and the agent that needs the VALUE
-        reads the env var or uses the host's vault-fill path -- which
-        registers it for redaction first. Asking the user to type the secret
-        again, which is what a bare marker invites, puts it in the transcript
-        twice."""
+        It reads no `.env` file, no vault module and no environment variable
+        (engine/secrets.py). An agent that needs the value of an env-named
+        credential gets it from the host; one that needs a saved login uses
+        the host's `browser_vault` tool, which registers it for redaction
+        first. Asking the user to type the secret again, which is what a bare
+        marker invites, puts it in the transcript twice."""
         from . import secrets as _secrets
 
         pointer = (a.get("pointer") or "").strip()
