@@ -26,7 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from _tmp_support import temp_home
+from _tmp_support import has_yaml_parser, temp_home
 
 from engine import hostsecret, safe_http
 from engine.config import EMBED_API_KEY_ENV, Config, expand_env_refs
@@ -122,6 +122,7 @@ class TestConfigReadsThroughTheScope(unittest.TestCase):
         with mock.patch.dict(sys.modules, mods):
             self.assertEqual(expand_env_refs("${CHRONICLE_REF_TEST}"), "${CHRONICLE_REF_TEST}")
 
+    @unittest.skipUnless(has_yaml_parser(), "no YAML parser (PyYAML or ruamel.yaml) in this Python")
     def test_the_raw_yaml_path_uses_the_profile_too(self):
         """ChronicleCore._load_memory_config is the path that re-reads
         config.yaml itself; it expands refs and applies the key override."""
