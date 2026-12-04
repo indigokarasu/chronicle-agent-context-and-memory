@@ -49,10 +49,13 @@ Chronicle reads a credential by name in a few places: `CHRONICLE_EMBED_API_KEY`,
 `CHRONICLE_EMBED_MODEL`, `CHRONICLE_EMBED_BASE_URL`, `CHRONICLE_GIT_ENCRYPTION_KEY`, and
 any `${VAR}` or `${env:VAR}` reference in the `memory:` section of `config.yaml`. Since
 5.12.2 every one of them is read through Hermes' `get_secret`, so a gateway that serves
-several profiles gives each profile its own values. If Hermes reports that no profile
-scope is active, Chronicle treats the value as unset rather than reading the process
-environment. Run outside Hermes (tests, the dashboard on its own), the process
-environment is used.
+several profiles gives each profile its own values. When Hermes serves several profiles
+and no profile scope is active, Chronicle treats the value as unset rather than reading
+the process environment. When Hermes serves one profile, Hermes falls back to the process
+environment, which is that profile's. Run outside Hermes (tests, the dashboard on its
+own), the process environment is used. A `${VAR}` reference that resolves to nothing is
+left as written, so a missing key shows up as a failed request, not as another
+profile's key.
 
 Chronicle reads no `.env` file and does not look inside the vault. The
 `chronicle_resolve_pointer` tool says what kind of reference a masked value is (an
