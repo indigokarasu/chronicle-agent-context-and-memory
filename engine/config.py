@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import copy
 import logging
-import os
 import re
 from typing import Any, Callable
+
+try:
+    from . import hostsecret as _hostsecret
+except ImportError:  # standalone tooling / pytest from the repo root
+    import hostsecret as _hostsecret
 
 # Env override for the embedding model (§27 embeddings.model). Deliberately wins
 # over file config: eval/CI must be able to pin the deterministic offline embedder
@@ -1654,12 +1658,15 @@ def expand_env_refs(value: Any) -> Any:
     Hermes normally expands these in config.yaml before handing Chronicle a
     config dict, but Chronicle re-reads the raw YAML on paths where the host
     did not pass one. Expand here so secrets can be stored as references
-    (e.g. `${CHRONICLE_EMBED_API_KEY}`) and resolved from the environment at
-    runtime. Missing variables leave the original token in place.
+    (e.g. `${CHRONICLE_EMBED_API_KEY}`) and resolved at runtime through the
+    host's profile-scoped secret store (engine/hostsecret.py), never from a
+    bare `os.environ` that, in a multi-profile gateway, belongs to the launch
+    profile. Missing variables leave the original token in place.
     """
     if isinstance(value, str):
         def _repl(match: re.Match) -> str:
-            return os.environ.get(match.group(1), match.group(0))
+            val = _hostsecret.get(match.group(1))
+            return match.group(0) if val is None else val
         return _ENV_REF_RE.sub(_repl, value)
     if isinstance(value, dict):
         return {k: expand_env_refs(v) for k, v in value.items()}
@@ -1685,7 +1692,7 @@ class Config:
         check_refused_keys(overrides)
         # $CHRONICLE_EMBED_API_KEY takes precedence over any YAML value, so a
         # secret can live in the environment without being written into config.
-        env_key = (os.environ.get(EMBED_API_KEY_ENV) or "").strip()
+        env_key = _hostsecret.get_str(EMBED_API_KEY_ENV)
         if env_key:
             overrides = copy.deepcopy(overrides)
             overrides.setdefault("embeddings", {})
@@ -1699,7 +1706,7 @@ class Config:
         # What the CALLER actually said, kept apart from what DEFAULTS supplies.
         # See `explicit()` for why the difference is load-bearing (A0g).
         self._explicit = copy.deepcopy(overrides) if overrides else {}
-        env_model = (os.environ.get(EMBED_MODEL_ENV) or "").strip()
+        env_model = _hostsecret.get_str(EMBED_MODEL_ENV)
         if env_model:
             if not isinstance(self._d.get("embeddings"), dict):
                 self._d["embeddings"] = {}

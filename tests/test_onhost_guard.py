@@ -17,7 +17,8 @@ endpoint that stores beliefs, writes no vectors, and raises nothing.
 Two things make these tests mean something rather than merely pass:
 
   * NO TEST IS ALLOWED TO TOUCH THE NETWORK. `_NoNetwork` patches
-    `urllib.request.urlopen` to fail the test if anything calls it, and
+    `urllib.request.urlopen` and `engine.safe_http.urlopen` to fail the test
+    if anything calls either, and
     `_FakeResolver` replaces `engine.embeddings._getaddrinfo`. A test that
     "proves" nothing was sent while actually sending it would be worthless, and
     hostname cases would otherwise depend on live DNS.
@@ -69,12 +70,18 @@ class _NoNetwork:
     def __enter__(self):
         def _boom(*a, **kw):
             raise AssertionError("a network call was attempted: %r" % (a[:1],))
-        self._p = mock.patch.object(urllib.request, "urlopen", _boom)
-        self._p.start()
+        # The keyed clients open through engine.safe_http (5.12.2); guard
+        # both seams so a request cannot slip past either.
+        from engine import safe_http
+        self._p = [mock.patch.object(urllib.request, "urlopen", _boom),
+                   mock.patch.object(safe_http, "urlopen", _boom)]
+        for p in self._p:
+            p.start()
         return self
 
     def __exit__(self, *exc):
-        self._p.stop()
+        for p in self._p:
+            p.stop()
         return False
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 
 from . import entities as ents
+from . import safe_http as _safe_http
 from . import speaker as spk
 from .embeddings import RemoteEndpointRefused, check_endpoint
 from .serialize import qualifiers_hash
@@ -946,7 +947,7 @@ class LLMExtractor(Extractor):
         if self.api_key:
             headers["Authorization"] = "Bearer " + self.api_key
         req = urllib.request.Request(self.base_url + "/chat/completions", data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        with _safe_http.urlopen(req, timeout=self.timeout) as resp:
             data = _json.loads(resp.read().decode("utf-8"))
         return data["choices"][0]["message"]["content"]
 

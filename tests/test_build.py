@@ -37,12 +37,12 @@ def make_core():
 def unreachable_endpoint():
     """Every HTTP call the embedder makes fails as if the port were closed.
 
-    The embedder's only network seam is `urllib.request.urlopen` (healthcheck,
-    /v1/models discovery and embed all go through it), so patching it is enough
+    The embedder's only network seam is `engine.safe_http.urlopen` (/v1/models
+    discovery and embed both go through it), so patching it is enough
     to make "nothing is listening" a property of the test rather than of the
     machine it runs on — no socket is opened either way.
     """
-    return mock.patch("urllib.request.urlopen",
+    return mock.patch("engine.safe_http.urlopen",
                       side_effect=ConnectionRefusedError(61, "Connection refused"))
 
 
