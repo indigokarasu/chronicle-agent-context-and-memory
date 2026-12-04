@@ -23,6 +23,13 @@ import time
 import urllib.parse
 from typing import NamedTuple, Protocol
 
+try:
+    from . import hostsecret as _hostsecret
+    from . import safe_http as _safe_http
+except ImportError:  # standalone tooling / pytest from the repo root
+    import hostsecret as _hostsecret
+    import safe_http as _safe_http
+
 logger = logging.getLogger("chronicle.embeddings")
 
 _TOKEN = re.compile(r"[a-z0-9]+")
@@ -1122,7 +1129,7 @@ class OpenAICompatEmbedder:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(self.base_url + "/embeddings", data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _safe_http.urlopen(req, timeout=timeout) as resp:
             data = _json.loads(resp.read().decode("utf-8"))
         vec = (data.get("data") or [{}])[0].get("embedding")
         if not isinstance(vec, list) or not vec:
@@ -1229,7 +1236,7 @@ class OpenAICompatEmbedder:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(self.base_url + "/embeddings", data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _safe_http.urlopen(req, timeout=timeout) as resp:
             data = _json.loads(resp.read().decode("utf-8"))
         rows = data.get("data") or []
         if len(rows) != len(texts):
@@ -1333,10 +1340,9 @@ class OpenAICompatEmbedder:
 
 
 def _candidate_urls(base_url: str | None) -> list[str]:
-    import os
     if base_url:
         return [base_url]
-    env = os.environ.get("CHRONICLE_EMBED_BASE_URL")
+    env = _hostsecret.get_str("CHRONICLE_EMBED_BASE_URL")
     if env:
         return [env]
     return list(_DEFAULT_ENDPOINTS)
@@ -1368,7 +1374,7 @@ def _discover_embedding_models(base_url: str, api_key: str) -> list[str]:
     import urllib.request
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     req = urllib.request.Request(base_url.rstrip("/") + "/models", headers=headers)
-    with urllib.request.urlopen(req, timeout=4) as resp:
+    with _safe_http.urlopen(req, timeout=4) as resp:
         data = _json.loads(resp.read().decode("utf-8"))
     ids = [m.get("id", "") for m in (data.get("data") or []) if m.get("id")]
     return [i for i in ids if _EMBED_RE.search(i)] or ids

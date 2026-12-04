@@ -117,7 +117,7 @@ class TestNomicPrefixOnTheWire(unittest.TestCase):
         calls = []
         emb = OpenAICompatEmbedder("http://localhost:1234/v1", "nomic-embed-text", 8)
         self.assertTrue(emb.use_task_prefixes)  # auto-detected from model name
-        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(calls)):
+        with mock.patch("engine.safe_http.urlopen", side_effect=self._fake_urlopen(calls)):
             emb.embed_query("where does Pat Testley work")
         self.assertEqual(len(calls), 1)
         body = json.loads(calls[0].data.decode("utf-8"))
@@ -126,7 +126,7 @@ class TestNomicPrefixOnTheWire(unittest.TestCase):
     def test_embed_document_sends_search_document_prefix(self):
         calls = []
         emb = OpenAICompatEmbedder("http://localhost:1234/v1", "nomic-embed-text", 8)
-        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(calls)):
+        with mock.patch("engine.safe_http.urlopen", side_effect=self._fake_urlopen(calls)):
             emb.embed_document("Pat Testley works at Acme Fake Co")
         self.assertEqual(len(calls), 1)
         body = json.loads(calls[0].data.decode("utf-8"))
@@ -135,7 +135,7 @@ class TestNomicPrefixOnTheWire(unittest.TestCase):
     def test_embed_batch_sends_search_document_prefix(self):
         calls = []
         emb = OpenAICompatEmbedder("http://localhost:1234/v1", "nomic-embed-text", 8)
-        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen_any(calls)):
+        with mock.patch("engine.safe_http.urlopen", side_effect=self._fake_urlopen_any(calls)):
             emb.embed_batch(["Pat Testley works at Acme Fake Co", "Pat Testley lives in Springfield"])
         self.assertEqual(len(calls), 1)
         body = json.loads(calls[0].data.decode("utf-8"))
@@ -154,7 +154,7 @@ class TestNomicPrefixOnTheWire(unittest.TestCase):
         emb = OpenAICompatEmbedder("http://localhost:1234/v1", "nomic-embed-text", 8,
                                    max_input_tokens=256)  # clamped floor; cap = 768 chars
         oversized = "Pat Testley works at Acme Fake Co. " * 40  # ~1440 chars, well past the cap
-        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen_any(calls)):
+        with mock.patch("engine.safe_http.urlopen", side_effect=self._fake_urlopen_any(calls)):
             emb.embed_batch(["short fact about Pat Testley", oversized])
         bodies = [json.loads(c.data.decode("utf-8")) for c in calls]
         oversized_inputs = [b["input"] for b in bodies if isinstance(b["input"], str)]

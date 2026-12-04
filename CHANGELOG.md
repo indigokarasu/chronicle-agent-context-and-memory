@@ -3,6 +3,14 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.12.2
+
+**Security** (from the Hermes plugin-catalog review of 5.12.1)
+
+- **`chronicle_resolve_pointer` no longer reads `.env` files or the vault.** It read the profile's `.env` and the one two levels above it, which under a profile is the default profile's secret store, so the model could learn whether a key existed in another profile. It also passed handles to Hermes' private vault modules and returned a saved login's label, username, site and OTP flag. It now only says what kind of reference a masked value is: an environment variable name, or a saved-login handle to look up with Hermes' `browser_vault` tool. Both report `resolves: false, reason: "unavailable"`.
+- **Credentials are read from the active profile.** `CHRONICLE_EMBED_API_KEY`, `CHRONICLE_EMBED_MODEL`, `CHRONICLE_EMBED_BASE_URL`, `CHRONICLE_GIT_ENCRYPTION_KEY` and `${VAR}` references in `config.yaml` were read from the process environment, which in a gateway serving several profiles is the launch profile's. They now go through Hermes' public `agent.secret_scope.get_secret`. When Hermes serves several profiles and no profile scope is active, they are treated as unset; when it serves one profile, Hermes falls back to the process environment. Outside Hermes the process environment is still used. A `${VAR}` reference that resolves to nothing stays as written, as before.
+- **An API key is not sent on to another host.** The embeddings clients, model discovery and the LLM extractor follow a redirect with `Authorization` only when it stays on the same scheme, host and port.
+
 ## 5.12.1
 
 **Fixes**

@@ -1,15 +1,11 @@
 """
-Chronicle — a pointer that resolves through nothing is not a pointer.
+Chronicle — reading pointers back out of masked text, without looking them up.
 
-Phase E's acceptance was "every pointer resolves correctly through Hermes".
-Masking shipped first and left a label copied out of the text, which nobody
-could ask a question about: `«redacted:vault_ab12cd34ef56»` looked like a
-reference whether or not it named anything. This is the half that answers.
-
-The rule the whole module turns on: it calls the vault's `get_meta`, which is
-metadata by construction, and NEVER `resolve_secret`, whose own docstring says
-callers must never put its return into tool results, logs or any string that
-reaches the session DB -- which is every surface Chronicle has.
+Masking leaves `«redacted:env:NAME»` or `«redacted:<handle>»`. This module
+says which kind of reference each is. Since 5.12.2 it looks none of them up:
+the Hermes review of 5.12.1 found it reading the default profile's `.env`
+from inside another profile and passing handles to the private vault
+modules. These tests pin that it no longer touches either.
 
 Fixtures use obviously fake values.
 """
@@ -27,26 +23,6 @@ from engine import credentials as C
 from engine import secrets as S
 
 VAULT_ID = "vault_ab12cd34ef56"
-
-
-class _FakeMeta:
-    """The shape of VaultItemMeta: metadata only, no secret values."""
-    kind, label, origin = "login", "Zorblax share", "https://zorblax.invalid"
-    created_at, identifier_type, identifier = "2026-08-01T10:00:00Z", "email", "pat@example.invalid"
-    has_otp = False
-
-
-class _FakeVault:
-    def __init__(self, known=(VAULT_ID,)):
-        self.known = set(known)
-        self.secret_calls = 0
-
-    def get_meta(self, item_id):
-        return _FakeMeta() if item_id in self.known else None
-
-    def resolve_secret(self, item_id):          # must never be reached from here
-        self.secret_calls += 1
-        return {"password": "zz9-Plural-Zalpha7"}
 
 
 class TestFindingPointers(unittest.TestCase):
@@ -79,120 +55,106 @@ class TestFindingPointers(unittest.TestCase):
         self.assertFalse(S.resolve("something else")["resolves"])
 
 
-class TestResolving(unittest.TestCase):
-    def setUp(self):
-        self.vault = _FakeVault()
-        self._real = S._backend
-        S._backend = lambda _h=None: self.vault
+class TestNothingIsLookedUp(unittest.TestCase):
+    """The review's two blocking points, as tests."""
 
-    def tearDown(self):
-        S._backend = self._real
+    def test_no_env_file_is_read(self):
+        """A profile home with a `.env`, and the default home's `.env` two
+        levels up. Neither may be opened."""
+        import builtins
+        from unittest import mock
+        root = temp_home(prefix="envread_")
+        try:
+            prof = Path(root) / "profiles" / "work"
+            prof.mkdir(parents=True)
+            (Path(root) / ".env").write_text("DEFAULT_ONLY_KEY=zz9-Plural-Zalpha7\n")
+            (prof / ".env").write_text("WORK_KEY=zz9-Plural-Zalpha7\n")
+            real_open = builtins.open
+            opened = []
 
-    def test_a_known_item_resolves_to_metadata(self):
-        r = S.resolve(VAULT_ID)
-        self.assertTrue(r["resolves"])
-        self.assertEqual(r["kind"], "login")
-        self.assertEqual(r["identifier"], "pat@example.invalid")
-        self.assertEqual(r["origin"], "https://zorblax.invalid")
+            def spy(file, *a, **k):
+                opened.append(str(file))
+                return real_open(file, *a, **k)
 
-    def test_it_never_asks_the_vault_for_the_value(self):
-        """The one rule. resolve_secret's docstring forbids its return
-        reaching the session DB, and everything Chronicle emits does."""
-        S.resolve(VAULT_ID)
-        S.describe(VAULT_ID)
-        S.audit(["x «redacted:%s» y" % VAULT_ID])
-        self.assertEqual(self.vault.secret_calls, 0)
+            with mock.patch.dict("os.environ", {"HERMES_HOME": str(prof)}), \
+                    mock.patch("builtins.open", spy), \
+                    mock.patch("pathlib.Path.read_text", side_effect=AssertionError("read")):
+                for ptr in ("env:DEFAULT_ONLY_KEY", "env:WORK_KEY"):
+                    S.resolve(ptr)
+                    S.describe(ptr)
+                S.audit(["«redacted:env:DEFAULT_ONLY_KEY»"])
+            self.assertEqual([f for f in opened if f.endswith(".env")], [])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
-    def test_no_secret_value_appears_in_any_output(self):
-        blob = repr(S.resolve(VAULT_ID)) + S.describe(VAULT_ID) + repr(S.audit(
-            ["«redacted:%s»" % VAULT_ID]))
-        self.assertNotIn("Plural-Zalpha7", blob)
-        self.assertNotIn("password", blob.lower().replace("passwordless", ""))
+    def test_no_vault_module_is_imported(self):
+        """`agent.vault_backends` / `agent.vault_store` are private to the
+        host. A poisoned stand-in proves the resolver never reaches for them."""
+        import sys as _sys
+        from unittest import mock
 
-    def test_an_unknown_id_does_not_resolve(self):
-        r = S.resolve("vault_ffffffffffff")
+        class _Poison:
+            def __getattr__(self, name):
+                raise AssertionError("vault module touched: " + name)
+
+        with mock.patch.dict(_sys.modules, {"agent.vault_backends": _Poison(),
+                                            "agent.vault_store": _Poison()}):
+            for ptr in (VAULT_ID, "bw:abc123", "op:Private/Zorblax"):
+                r = S.resolve(ptr)
+                self.assertFalse(r["resolves"])
+                self.assertEqual(r["reason"], "unavailable")
+                self.assertIn("browser_vault", r["detail"])
+                S.describe(ptr)
+
+    def test_the_source_imports_neither(self):
+        src = (Path(__file__).parent.parent / "engine" / "secrets.py").read_text()
+        code = "\n".join(line for line in src.splitlines()
+                          if not line.lstrip().startswith("#"))
+        body = code.split('"""', 2)[2]        # skip the module docstring
+        for forbidden in ("vault_backends", "vault_store", "load_env_file",
+                          "os.environ", ".env\"", "getenv", "get_secret"):
+            self.assertNotIn(forbidden, body)
+
+    def test_a_set_env_var_is_not_reported(self):
+        """Whether a key is set is exactly what the review said the model
+        should not learn this way."""
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CHRONICLE_FAKE_KEY_FOR_TEST": "sk-or-v1-abcdef0123456789"}):
+            r = S.resolve("env:CHRONICLE_FAKE_KEY_FOR_TEST")
         self.assertFalse(r["resolves"])
-        self.assertIn("no vault item", r["reason"])
+        self.assertEqual(r["reason"], "unavailable")
+        self.assertEqual(r["name"], "CHRONICLE_FAKE_KEY_FOR_TEST")
+        self.assertNotIn("abcdef0123456789", repr(r))
 
+
+class TestForms(unittest.TestCase):
     def test_a_vendor_prefix_is_not_a_reference(self):
         r = S.resolve("ghp_…")
         self.assertFalse(r["resolves"])
         self.assertIn("KIND", r["reason"])
 
-
-class TestEnvPointers(unittest.TestCase):
-    def test_defined_means_resolves_and_the_value_is_not_read(self):
-        import os
-        os.environ["CHRONICLE_FAKE_KEY_FOR_TEST"] = "sk-or-v1-abcdef0123456789abcdef"
-        try:
-            r = S.resolve("env:CHRONICLE_FAKE_KEY_FOR_TEST")
-            self.assertTrue(r["resolves"])
-            self.assertNotIn("abcdef0123456789", repr(r))
-            self.assertNotIn("value", r)
-        finally:
-            del os.environ["CHRONICLE_FAKE_KEY_FOR_TEST"]
-
-    def test_unset_does_not_resolve(self):
-        r = S.resolve("env:CHRONICLE_DEFINITELY_UNSET_KEY")
-        self.assertFalse(r["resolves"])
-
-
-class TestOfflineIsNotDangling(unittest.TestCase):
-    """A checkout with no Hermes on the path must say "I cannot tell", not
-    report every pointer as broken."""
-
-    def setUp(self):
-        self._real = S._backend
-        S._backend = lambda _h=None: None
-
-    def tearDown(self):
-        S._backend = self._real
-
-    def test_it_says_it_cannot_tell(self):
-        r = S.resolve(VAULT_ID)
-        self.assertFalse(r["resolves"])
-        self.assertEqual(r["reason"], "unavailable")
-
-    def test_audit_files_it_as_undecidable_not_dangling(self):
-        a = S.audit(["«redacted:%s»" % VAULT_ID])
-        self.assertEqual(a["undecidable"], [VAULT_ID])
-        self.assertEqual(a["dangling"], [])
+    def test_empty_is_unknown(self):
+        r = S.resolve("")
+        self.assertEqual(r["form"], S.UNKNOWN)
+        self.assertNotEqual(r["reason"], "unavailable")
 
 
 class TestAudit(unittest.TestCase):
-    def setUp(self):
-        self.vault = _FakeVault()
-        self._real = S._backend
-        S._backend = lambda _h=None: self.vault
-
-    def tearDown(self):
-        S._backend = self._real
-
-    def test_it_separates_what_resolves_from_what_does_not(self):
+    def test_lookups_it_cannot_make_are_undecidable_not_dangling(self):
         a = S.audit(["a «redacted:%s»" % VAULT_ID,
-                     "b «redacted:vault_ffffffffffff»",
+                     "b «redacted:env:FOO_KEY»",
                      "c " + C.REDACTED])
         self.assertEqual(a["pointers"], 2)
-        self.assertEqual(a["resolved"], [VAULT_ID])
-        self.assertEqual([p for p, _r in a["dangling"]], ["vault_ffffffffffff"])
+        self.assertEqual(a["resolved"], [])
+        self.assertEqual(a["dangling"], [])
+        self.assertEqual(a["undecidable"], [VAULT_ID, "env:FOO_KEY"])
 
     def test_it_runs_over_what_masking_actually_produces(self):
         """End to end: mask real text, then audit the masked text."""
         said = C.redact("the Zoom login is %s password: zz9-Plural-Zalpha7" % VAULT_ID)
         self.assertNotIn("Plural-Zalpha7", said)
-        self.assertEqual(S.audit([said])["resolved"], [VAULT_ID])
-
-
-class TestAgainstTheRealVaultIfPresent(unittest.TestCase):
-    """No fake: if Hermes is importable, a made-up id must not resolve."""
-
-    def test_a_fabricated_id_never_resolves(self):
-        home = temp_home(prefix="vaultres_")
-        try:
-            r = S.resolve("vault_0123456789ab")
-            self.assertFalse(r["resolves"])
-        finally:
-            shutil.rmtree(home, ignore_errors=True)
+        self.assertEqual(S.audit([said])["undecidable"], [VAULT_ID])
 
 
 class TestTheTool(unittest.TestCase):
@@ -219,14 +181,17 @@ class TestTheTool(unittest.TestCase):
         self.assertIn("chronicle_resolve_pointer",
                       [n for n in names if n] + ["chronicle_" + (n or "") for n in names])
 
-    def test_a_defined_env_key_resolves(self):
-        r = self.call(pointer="env:PATH")
-        self.assertTrue(r["pointers"][0]["resolves"])
-        self.assertEqual(r["unresolved"], [])
+    def test_an_env_pointer_names_the_variable_and_checks_nothing(self):
+        r = self.call(pointer="env:PATH")["pointers"][0]
+        self.assertEqual(r["name"], "PATH")
+        self.assertFalse(r["resolves"])
+        self.assertEqual(r["reason"], "unavailable")
 
-    def test_an_undefined_one_is_reported_as_unresolved(self):
-        r = self.call(pointer="env:CHRONICLE_DEFINITELY_UNSET_KEY")
-        self.assertEqual(r["unresolved"], ["env:CHRONICLE_DEFINITELY_UNSET_KEY"])
+    def test_a_vault_handle_points_at_browser_vault(self):
+        r = self.call(pointer=VAULT_ID)["pointers"][0]
+        self.assertIn("browser_vault", r["described"])
+        for leaked in ("label", "identifier", "origin", "has_otp", "backend"):
+            self.assertNotIn(leaked, r)
 
     def test_it_reads_pointers_out_of_masked_text(self):
         said = C.redact("OPENROUTER_API_KEY=sk-or-v1-abcdef0123456789abcdef0123456789")
