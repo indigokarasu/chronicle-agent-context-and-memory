@@ -130,7 +130,7 @@ class ChronicleCore:
         self.store = MemoryStore(db_path)
 
         self.store.cfg = self.cfg
-        self.store.queue_git = bool(self.cfg.get("git.enabled", True))
+        self.store.queue_git = bool(self.cfg.get("git.enabled", False))
         self.embedder = get_embedder(self.cfg.get("embeddings.model"),
                                      self.cfg.get("embeddings.dimensions"),
                                      self.cfg.get("embeddings.base_url"),
@@ -162,10 +162,11 @@ class ChronicleCore:
         git_cfg = self.cfg.get("git_repo")
         git_repo = expand_data_path(git_cfg, hermes_home, GIT_REL)
         self.git_migration = settle_git_repo(git_repo, legacy_git_path(git_cfg), self.store,
-                                             enabled=bool(self.cfg.get("git.enabled", True)),
+                                             enabled=bool(self.cfg.get("git.enabled", False)),
                                              remote=self.cfg.get("git_remote"),
                                              home=hermes_home)
         self.gitmirror = GitMirror(self.store, self.cfg, repo=git_repo)
+        self._note_mirror_now_opt_in(git_repo)
         # Host-model piggyback registry (§H1). Constructing it is free — the
         # constructor stores two references and touches neither SQLite nor
         # config — so it is safe on the default path, where host_model.piggyback
@@ -191,6 +192,23 @@ class ChronicleCore:
         self._seed()
         ChronicleCore._active = self
         logger.info("ChronicleCore initialized at %s (hash=%s)", db_path, _hash_name())
+
+    def _note_mirror_now_opt_in(self, git_repo: str) -> None:
+        """One WARNING when an existing mirror stops being written on upgrade.
+
+        5.12.3 turned the git mirror off by default. A profile that never set
+        `git.enabled` and already has a mirror repository would otherwise just
+        stop getting commits with nothing in the log saying why.
+        """
+        try:
+            if (self.gitmirror.enabled or self.cfg.explicit("git.enabled") is not None
+                    or not (Path(git_repo) / ".git").exists()):
+                return
+        except Exception:  # noqa: BLE001 -- a log line must never stop the host
+            return
+        logger.warning("chronicle: the git mirror at %s is no longer written: the mirror is off "
+                       "by default since 5.12.3. Set memory.git.enabled: true to keep it, or "
+                       "false to silence this message.", git_repo)
 
     def _seed(self):
         for surface, (canon, card) in PREDICATE_MAP.items():

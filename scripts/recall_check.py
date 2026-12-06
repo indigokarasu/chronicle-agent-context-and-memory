@@ -406,7 +406,7 @@ def report(profile: Optional[str] = None, home: Optional[str] = None,
     git_cfg = cfg.get("git_repo")
     git_new = expand_data_path(git_cfg, home_dir, GIT_REL)
     git_old = legacy_git_path(git_cfg)
-    rows.add("git_enabled", bool(cfg.get("git.enabled", True)))
+    rows.add("git_enabled", bool(cfg.get("git.enabled", False)))
     rows.add("git_mirror", git_new, "%s [%s]" % (git_new, "present" if os.path.isdir(git_new)
                                                  else "absent"))
     if os.path.normpath(git_old) != os.path.normpath(git_new):

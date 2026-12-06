@@ -4,7 +4,7 @@ Tests for newly integrated concepts in Chronicle:
 2. Tiered span abstractions.
 3. Temporal interval validity.
 4. Materialized active profile summaries.
-5. Client-side payload encryption in Git mirror logs.
+5. AES-256-GCM encryption of git mirror lines when a key is set.
 """
 
 import tempfile
@@ -32,6 +32,8 @@ def test_binary_vector_quantization():
 
 def test_gitmirror_encryption():
     import os
+    import pytest
+    pytest.importorskip("cryptography")
     os.environ["CHRONICLE_GIT_ENCRYPTION_KEY"] = "secret-test-key"
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -41,8 +43,10 @@ def test_gitmirror_encryption():
             plain_text = '{"event_id": "ev_123", "payload": "sensitive data"}'
             encrypted = mirror._encrypt_payload(plain_text)
 
-            assert encrypted.startswith("ENC:")
+            assert encrypted.startswith("ENC2:")
             assert plain_text not in encrypted
+            # A fresh nonce per line: the same line never encrypts the same way twice.
+            assert mirror._encrypt_payload(plain_text) != encrypted
 
             decrypted = mirror._decrypt_payload(encrypted)
             assert decrypted == plain_text

@@ -168,7 +168,7 @@ def bind_core(cfg, a):
     git = explicit.get("git")
     explicit["git"] = dict(git if isinstance(git, dict) else {}, enabled=False)
     core = ChronicleCore(db, explicit)
-    core.store.queue_git = bool(cfg.get("git.enabled", True))
+    core.store.queue_git = bool(cfg.get("git.enabled", False))
     return core
 
 

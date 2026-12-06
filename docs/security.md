@@ -1,8 +1,8 @@
 # Security
 
-Two settings decide whether memory content may leave this host, and one thing Chronicle
-deliberately does not do is encrypt at rest. To report a vulnerability, see
-[SECURITY.md](../SECURITY.md).
+Two settings decide whether memory content may leave this host. Chronicle does not
+encrypt its store; the optional git mirror can encrypt the copy it writes. To report a
+vulnerability, see [SECURITY.md](../SECURITY.md).
 
 ## Where memory is allowed to go
 
@@ -17,7 +17,7 @@ host or its private network**:
 |---------|---------|
 | `127.0.0.0/8`, `::1`, `0.0.0.0`/`::` | any public IP literal |
 | the literal name `localhost` (and `*.localhost`) — no DNS needed | a public hostname, e.g. a hosted inference API |
-| RFC1918 `10/8`, `172.16/12`, `192.168/16`; ULA `fc00::/7`; CGNAT `100.64/10` | an `https://` URL to a third-party endpoint |
+| RFC1918 `10/8`, `172.16/12`, `192.168/16`; ULA `fc00::/7`; CGNAT `100.64/10` | a hosted API on a public host, over `http://` or `https://` |
 | link-local `169.254.0.0/16`, `fe80::/10` | a hostname that will not resolve (**fail closed**) |
 | a `unix:` / `http+unix:` socket URL | a hostname with **any** public answer in its DNS result |
 
@@ -28,6 +28,9 @@ in the engine accepts inbound connections — and the dashboard dev harness
 (`dashboard/web/harness/server.py`) binds `127.0.0.1` explicitly. This table
 governs egress of memory-bearing requests, not network exposure: exposure is a
 separate question, answered by your own firewall.
+
+The scheme does not decide anything: `https://` to an address on your private network is
+allowed, and `http://` to a public address is refused. Only where the host resolves counts.
 
 A hostname is resolved **once**, when the client is constructed, and the verdict is
 cached — the embed path itself never does DNS.
@@ -65,15 +68,42 @@ looked up through Hermes' own `browser_vault` tool.
 When the embeddings client or the LLM extractor sends an API key and the server answers
 with a redirect to a different scheme, host or port, the key is not sent on.
 
-## Chronicle does not encrypt anything at rest
+## The store is not encrypted; the git mirror can be
 
 Stated plainly because a previous release shipped `security.encrypt_at_rest:
 true` as a **default** while nothing anywhere encrypted anything. The SQLite
-database, its WAL, the git mirror and every vector blob are written in the
-clear. Both `security.encrypt_at_rest` and `principals.encryption.
+database, its WAL and every vector blob are written in the clear. Both
+`security.encrypt_at_rest` and `principals.encryption.
 restricted_partition_keys` have been **removed**, and setting either one now
 makes `Config()` raise rather than ignore it: silently ignoring a security key
 leaves an operator believing in protection they do not have.
 
 Use full-disk or filesystem-level encryption on the host. Read isolation
 between principals is enforced by `access.can_read` — an ACL, not cryptography.
+
+### The git mirror
+
+The git mirror writes a second copy of every event, as per-day JSONL files, into a
+local git repository at `git_repo` (by default `commons/db/chronicle/git` under the
+profile's Hermes home), and pushes it only when `git_remote` is set.
+
+- **It is off by default** (since 5.12.3). Set `git.enabled: true` to turn it on. A
+  profile that already had a mirror and never set the key gets one warning at start
+  saying the mirror is no longer written.
+- **Without a key, the copy is plain JSON**, just as readable as the store itself.
+- **With a key** (`CHRONICLE_GIT_ENCRYPTION_KEY`, or `git.encryption_key`), each line is
+  encrypted with AES-256-GCM, a fresh random nonce per line, using a key derived from
+  the secret with scrypt. A wrong key or an altered line fails to decrypt; it is not
+  read as garbage. Use a long random secret. This needs the `cryptography` package,
+  which Hermes installs. If a key is set and `cryptography` cannot be imported, the
+  mirror writes nothing and keeps its events queued, with one warning, rather than
+  writing plain text.
+- **5.12.2 and earlier** "encrypted" with a repeating-key XOR, which is obfuscation,
+  not encryption. Those `ENC:` lines are still read so an old mirror can be replayed,
+  and are never written again. Treat them, and any remote they were pushed to, as
+  readable by anyone who has a copy. Rewriting them would not help: they stay in the
+  repository's history.
+- git runs with the Hermes process environment, minus the variables that would point
+  it at another repository or another identity (`GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_CONFIG_PARAMETERS`, the author and committer variables and similar). It never
+  looks for a repository above the mirror folder.

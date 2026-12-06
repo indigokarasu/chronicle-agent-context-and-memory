@@ -63,7 +63,7 @@ Both run the same plugin; only `db_path` (and any per-bot overrides) differs, so
 memory:
   provider: chronicle              # Hermes slot selector: loads this plugin (host-owned key)
   db_path: ~/.hermes/commons/db/chronicle/chronicle.db   # SQLite store path (~ expands to profile home)
-  git_repo: ~/.hermes/commons/db/chronicle/git          # git mirror for memory provenance
+  git_repo: ~/.hermes/commons/db/chronicle/git          # git mirror folder, used only with git.enabled: true
   embeddings:
     model: auto                    # auto | hashing | <model id>; $CHRONICLE_EMBED_MODEL overrides
     dimensions: 768                 # vector width; must match the embedder model
@@ -234,7 +234,8 @@ Option | Default | Purpose
 `context.breadth_floor_routes` | `["aggregation", "temporal"]` | Which E9 routes get it. `factual` is excluded by construction — a factual question is answered by one session and precision packing depends on concentrating there — and `preference` already weighs every group against every other
 `retrieval.include_drafts` | `true` | Include `[DRAFT]`-marked beliefs in reads. Drafts are the losing side of a flagged contradiction, a high-risk norm awaiting review, or an inference derivation refuses to assert — three producers write one deliberately RATHER than dropping the value, so excluding by default would silently delete them from the reader's view. `false` is for a deployment that wants only confirmed truth in front of its reader; it is read at the single `_readable` choke point, so it covers every channel and packing path at once
 `retrieval.confident_answer_from_drafts` | `false` | May a `[DRAFT]` belief back `answer()`'s CONFIDENT path. A DIFFERENT question from `retrieval.include_drafts` above, and deliberately a separate key: one key for both would mean an operator setting it `false` to keep drafts out of confident answers instead deleting drafts from every read path. `false` (the default) still renders drafts, marked, in `search()`/`get_context()` — it only stops them being returned with `abstain: false` and a confidence score, which the `[DRAFT]` marker in the text does not undo
-`git.encryption_key` | `null` | Client-side payload key for the git mirror. Declared because `engine/gitmirror.py` reads it, so the config surface promises what the code consults; `CHRONICLE_GIT_ENCRYPTION_KEY` takes precedence and remains where an actual secret belongs. `null` means no client-side payload encryption
+`git.enabled` | `false` | Write a copy of every event to per-day JSONL files in `git_repo` and commit them to a local git repository there. Off by default since 5.12.3. The lines are plain JSON unless `git.encryption_key` is set, and they are pushed only when `git_remote` is set
+`git.encryption_key` | `null` | Encrypt each mirror line with AES-256-GCM, using a key derived from this secret with scrypt. Put the secret in the host secret `CHRONICLE_GIT_ENCRYPTION_KEY` instead, which takes precedence. Needs the `cryptography` package, which Hermes installs; with a key and no `cryptography`, the mirror writes nothing and keeps its events queued rather than writing plain text. `null` writes plain JSON lines. Lines that 5.12.2 and earlier wrote with a key (`ENC:`, XOR only) are still read
 
 **Automatic reference capture.**
 

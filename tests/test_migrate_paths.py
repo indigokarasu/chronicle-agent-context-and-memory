@@ -652,7 +652,7 @@ class TestGit(Base):
     def test_the_legacy_mirror_is_untouched(self):
         before = sorted(os.listdir(os.path.join(self.shared, "events")))
         settle_git_repo(self.repo, self.shared, self.store, enabled=True, remote=None)
-        mirror = GitMirror(self.store, _Cfg({}), repo=self.repo)
+        mirror = GitMirror(self.store, _Cfg({"git.enabled": True}), repo=self.repo)
         self.assertEqual(mirror.flush(), 25)
         self.assertEqual(sorted(os.listdir(os.path.join(self.shared, "events"))), before)
         self.assertFalse(os.path.exists(os.path.join(self.shared, ".git")))
@@ -683,7 +683,7 @@ class TestGit(Base):
 
     def test_flush_is_bounded_per_call(self):
         settle_git_repo(self.repo, self.shared, self.store, enabled=True, remote=None)
-        mirror = GitMirror(self.store, _Cfg({"git.max_commit_rows": 10,
+        mirror = GitMirror(self.store, _Cfg({"git.enabled": True, "git.max_commit_rows": 10,
                                              "git.max_flush_batches": 2}), repo=self.repo)
         self.assertEqual(mirror.flush(), 20)
         self.assertEqual(self.store.git_lag(), 5)
