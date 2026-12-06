@@ -1501,19 +1501,23 @@ DEFAULTS: dict[str, Any] = {
                                         "reranker", "calibration", "read_confidence_gate",
                                         "derivation_rule_enable"]},
     "consent": {"default_scope": ["*"], "enforce_purpose": True},
-    # `encryption_key` declared because engine/gitmirror.py READS it
-    # (`cfg.get("git.encryption_key")`) -- an undeclared read is the same defect
-    # as an unread declaration, just pointing the other way: the config surface
-    # would not promise a key the code consults. None means "no client-side
-    # payload encryption"; CHRONICLE_GIT_ENCRYPTION_KEY takes precedence over it,
-    # and remains the right place to put an actual secret.
+    # `enabled` is False (5.12.3): the mirror writes a second copy of every
+    # event outside the SQLite store, so it is something an operator turns on,
+    # not something they have to know to turn off.
+    #
+    # `encryption_key` (or the host secret CHRONICLE_GIT_ENCRYPTION_KEY, which
+    # takes precedence and is the right place for it) makes each mirror line
+    # AES-256-GCM encrypted, with a key derived by scrypt. None writes plain
+    # JSON lines. A key with no `cryptography` package writes nothing rather
+    # than plain text. Lines from 5.12.2 and earlier (`ENC:`, XOR only) are
+    # still read, never written.
     #
     # `max_flush_batches` bounds one GitMirror.flush() to that many commits of
     # `max_commit_rows` events. A profile that moves to its own mirror queues
     # its whole store for it at once; unbounded, the flush at the host's
     # shutdown would write and commit all of it before the host could exit.
     # What is left is written by the next flush.
-    "git": {"enabled": True, "max_commit_rows": 1000, "max_lag_minutes": 30,
+    "git": {"enabled": False, "max_commit_rows": 1000, "max_lag_minutes": 30,
             "snapshot_interval": "0 * * * *", "encryption_key": None,
             "max_flush_batches": 10},
 

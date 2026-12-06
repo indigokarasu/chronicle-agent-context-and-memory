@@ -197,6 +197,7 @@ class GitCase(unittest.TestCase):
         return store
 
     def mirror(self, store, repo, **cfg):
+        cfg.setdefault("git.enabled", True)       # off by default since 5.12.3
         return GitMirror(store, _Cfg(cfg), repo=repo)
 
     def assert_own_repo(self, repo):
@@ -450,7 +451,7 @@ class TestTwoProfiles(GitCase):
                  os.path.join(user_home, ".hermes", "profiles", "work")]
         cores = []
         for n, home in enumerate(homes):
-            core = ChronicleCore(home, dict(HASHING))
+            core = ChronicleCore(home, dict(HASHING, git={"enabled": True}))
             self.addCleanup(core.close)
             for i in range(2):
                 core.capture.observe("profile %d turn %d about the garden" % (n, i), "ok",

@@ -3,6 +3,33 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.12.3
+
+**Security**
+
+- **The git mirror is off by default.** It wrote a second, plain-text copy of every event into a git repository under the profile's Hermes home whether or not you asked for one. It now runs only with `git.enabled: true`. If you used the mirror, keep it with this in `config.yaml`:
+
+  ```yaml
+  memory:
+    git:
+      enabled: true
+  ```
+
+  When the mirror is turned back on, it is given the events written while it was off. A profile that already has a mirror and never set the key gets one warning at start saying the mirror is no longer written. Setting the key either way silences it.
+- **Mirror encryption is real encryption.** With `CHRONICLE_GIT_ENCRYPTION_KEY` or `git.encryption_key` set, each mirror line was XORed with a repeating 32-byte key, which anyone with a few lines of the file can undo. Lines are now encrypted with AES-256-GCM, with a fresh random nonce per line and a key derived from your secret with scrypt. A wrong key or an edited line fails with an error. New lines start with `ENC2:`.
+- **Old mirror lines still replay.** Lines written with a key by 5.12.2 and earlier (`ENC:`) are still read, with one warning, and are never written again. They stay in the repository's history, so treat them, and any remote they were pushed to, as readable by anyone who has a copy.
+- **A key never falls back to plain text.** AES-GCM uses the `cryptography` package, which Hermes installs; Chronicle still declares no dependencies. If a key is set and `cryptography` can't be imported, the mirror writes nothing, keeps its events queued, and logs one warning.
+
+**Docs**
+
+- `docs/security.md` and `docs/configuration.md` describe the mirror as it now works: off by default, plain JSON without a key, AES-256-GCM with one, and pushed only when `git_remote` is set.
+- The embeddings table in `docs/security.md` said an `https://` URL was refused, which read as if the scheme mattered. It doesn't: endpoints on this host or its private network (RFC1918, ULA, CGNAT, link-local) are allowed over `http` or `https`, and public hosts are refused unless `embeddings.allow_remote` or `extraction.llm.allow_remote` is true. The code is unchanged.
+- The last mentions of the removed memory navigator are gone from the tests and this changelog.
+
+**CI**
+
+- The test job installs `cryptography`, so the AES-GCM path runs in CI. Without it, those tests skip.
+
 ## 5.12.2
 
 **Security** (from the Hermes plugin-catalog review of 5.12.1)
@@ -48,9 +75,8 @@ All notable changes to the Chronicle Hermes plugin. Versioning follows the
 
 ## 5.11.1
 
-**The Tapestry is removed.** The dashboard's memory navigator did not work and is gone:
-`dashboard/tapestry_api.py`, the `/tapestry/*` routes, the `dist/tapestry.js` bundle and
-its deck.gl dependency, and its UI source. The dashboard tab now shows the overview only
+**The memory navigator is removed.** The dashboard's memory navigator did not work and is gone:
+its API module, its routes, its JS bundle and its deck.gl dependency, and its UI source. The dashboard tab now shows the overview only
 (store counts, embedding coverage, recent activity, the extraction queue action). Memory
 itself, the entity layer, and every tool are unchanged.
 
@@ -567,11 +593,11 @@ VPS work while deploys are frozen.)
 test in `tests/test_review_fixes_5832.py`, mutation-checked.
 
 * **A hot rollback journal is never read `immutable`.** The write-back reader
-  and the Tapestry read model fell back to `immutable=1` when a read-only open
+  and the memory navigator's read model fell back to `immutable=1` when a read-only open
   failed, checking only for WAL frames; a non-empty `-journal` needs a rollback
   that an immutable open skips, so they could read a half-written file. Both
   now refuse instead.
-* **Tapestry read model:** an unreviewed people-store contact is counted as
+* **Memory navigator read model:** an unreviewed people-store contact is counted as
   unclassified instead of being guessed to be a person; a merge cycle
   (A -> B -> A) lists its entity once under the smallest id instead of hiding
   every id in it; a fact history orders a version before the one that replaced
@@ -1633,11 +1659,11 @@ facts — because the extractor's entity token never reached the fold.
   one-off script: on the cleaned production snapshot it settles all 1,550 and
   leaves every contradiction between two live beliefs open.
 
-**The Tapestry is entity-first.** The memory view was a log: every event on the
+**The memory navigator is entity-first.** The memory view was a log: every event on the
 row of whatever wrote it. That is provenance — how a memory arrived — and it is
 now a drill-down reached from a fact or a mention, not the way in.
 
-* **`/tapestry/index` and `/tapestry/entity`** read the entity model: what
+* **The navigator's index and entity routes** read the entity model: what
   memory holds by kind, and one entity's current facts, its history, the events
   it appears in, and the captured turns that name it. Every mention carries who
   was speaking in that turn (engine/speaker.py), so a hit inside a cron job's
@@ -1654,8 +1680,6 @@ now a drill-down reached from a fact or a mention, not the way in.
 * **The weave** draws the dated events on one time axis with a thread per
   entity they involve, joined where an event names two of them. The threads are
   the busiest first; the rest are counted rather than drawn a pixel high.
-* Internals follow the name: `dashboard/tapestry_api.py`, `dist/tapestry.js`,
-  `/tapestry/...` routes, `window.__CHRONICLE_TAPESTRY__`.
 
 ## 5.7.2
 

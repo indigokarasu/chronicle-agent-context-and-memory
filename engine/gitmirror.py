@@ -10,6 +10,8 @@ SQLite-file loss → replay events/*.jsonl then rebuild().
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -28,6 +30,55 @@ logger = logging.getLogger("chronicle.gitmirror")
 
 #: Batches one `flush()` drains when neither the caller nor the config says.
 DEFAULT_MAX_FLUSH_BATCHES = 10
+
+#: The mirror is off unless `git.enabled: true`. It writes a copy of every
+#: event outside the SQLite store, so it is opt-in (5.12.3; it was on by default).
+DEFAULT_ENABLED = False
+
+#: Prefix of a mirror line encrypted with AES-256-GCM (5.12.3 and later):
+#: `ENC2:` + base64(12-byte nonce + ciphertext + 16-byte tag).
+ENC_PREFIX = "ENC2:"
+#: Prefix of a line from 5.12.2 and earlier, whose "encryption" was a
+#: repeating-key XOR. Read so old mirrors replay; never written.
+LEGACY_XOR_PREFIX = "ENC:"
+_NONCE_BYTES = 12
+_AAD = b"chronicle-git-mirror-v2"
+_KDF_SALT = b"chronicle-git-mirror-aes-256-gcm"
+
+
+class MirrorEncryptionUnavailable(RuntimeError):
+    """A mirror key is set but AES-GCM cannot be used, so nothing is written."""
+
+
+def _aesgcm_class():
+    """`cryptography`'s AESGCM, or None when the package is not installed.
+
+    Hermes pins `cryptography`, so inside Hermes this is always available;
+    Chronicle itself still declares no dependencies.
+    """
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except Exception:  # noqa: BLE001 -- missing or broken install: treated the same
+        return None
+    return AESGCM
+
+
+def derive_key(secret: str) -> bytes:
+    """A 256-bit AES key from the configured secret, with scrypt.
+
+    The salt is fixed, so the same secret always gives the same key and any
+    copy of the mirror can be read back with the secret alone. Use a long
+    random secret; scrypt only slows down guessing a short one.
+    """
+    return hashlib.scrypt(secret.encode("utf-8"), salt=_KDF_SALT,
+                          n=2 ** 14, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
+
+
+def _legacy_xor_decrypt(text: str, secret: str) -> str:
+    """Read a line written by 5.12.2 or earlier (repeating-key XOR, `ENC:`)."""
+    key_bytes = hashlib.blake2b(secret.encode("utf-8"), digest_size=32).digest()
+    raw = base64.b64decode(text[len(LEGACY_XOR_PREFIX):].encode("utf-8"))
+    return bytes(b ^ key_bytes[i % len(key_bytes)] for i, b in enumerate(raw)).decode("utf-8")
 
 
 #: The identity of every mirror commit. It lives in the mirror's own config.
@@ -120,39 +171,78 @@ class GitMirror:
         self.cfg = cfg
         self.repo = repo or expand_data_path(cfg.get("git_repo"), resolve_home(None), GIT_REL)
         self.remote = cfg.get("git_remote")
-        self.enabled = cfg.get("git.enabled", True)
+        self.enabled = bool(cfg.get("git.enabled", DEFAULT_ENABLED))
         self.max_rows = cfg.get("git.max_commit_rows", 1000)
         self.max_batches = cfg.get("git.max_flush_batches", DEFAULT_MAX_FLUSH_BATCHES)
         self.encryption_key = _hostsecret.get("CHRONICLE_GIT_ENCRYPTION_KEY") or cfg.get("git.encryption_key")
+        self._cipher = None              # built on first use: the key derivation costs ~50 ms
+        self._cipher_unavailable_warned = False
+        self._legacy_read_warned = False
+
+    def _get_cipher(self):
+        """The AES-256-GCM cipher for this mirror's key, or None without a key.
+
+        Raises `MirrorEncryptionUnavailable` when a key is set but the
+        `cryptography` package cannot be imported. Hermes pins it, so this only
+        happens outside Hermes.
+        """
+        if not self.encryption_key:
+            return None
+        if self._cipher is None:
+            aesgcm = _aesgcm_class()
+            if aesgcm is None:
+                raise MirrorEncryptionUnavailable(
+                    "a git mirror encryption key is set but the `cryptography` package "
+                    "is not installed")
+            self._cipher = aesgcm(derive_key(self.encryption_key))
+        return self._cipher
 
     def _encrypt_payload(self, text: str) -> str:
-        """Client-side symmetric payload encryption for git mirror files if key is set."""
-        if not self.encryption_key:
+        """One mirror line, encrypted with AES-256-GCM when a key is set.
+
+        Without a key the line is written as plain JSON. With a key and no
+        `cryptography` package this raises instead of writing plain text.
+        """
+        cipher = self._get_cipher()
+        if cipher is None:
             return text
-        import base64
-        import hashlib
-        key_bytes = hashlib.blake2b(self.encryption_key.encode("utf-8"), digest_size=32).digest()
-        raw = text.encode("utf-8")
-        cipher = bytearray(len(raw))
-        for i in range(len(raw)):
-            cipher[i] = raw[i] ^ key_bytes[i % len(key_bytes)]
-        return "ENC:" + base64.b64encode(cipher).decode("utf-8")
+        nonce = os.urandom(_NONCE_BYTES)
+        sealed = cipher.encrypt(nonce, text.encode("utf-8"), _AAD)
+        return ENC_PREFIX + base64.b64encode(nonce + sealed).decode("ascii")
 
     def _decrypt_payload(self, text: str) -> str:
-        """Client-side symmetric payload decryption for git mirror files if encrypted."""
-        if not text.startswith("ENC:"):
-            return text
-        if not self.encryption_key:
-            logger.warning("Encrypted mirror log found but no encryption_key configured")
-            return text
-        import base64
-        import hashlib
-        key_bytes = hashlib.blake2b(self.encryption_key.encode("utf-8"), digest_size=32).digest()
-        raw = base64.b64decode(text[4:].encode("utf-8"))
-        plain = bytearray(len(raw))
-        for i in range(len(raw)):
-            plain[i] = raw[i] ^ key_bytes[i % len(key_bytes)]
-        return plain.decode("utf-8")
+        """Read one mirror line: plain JSON, AES-256-GCM, or the old XOR format.
+
+        Lines from 5.12.2 and earlier start with `ENC:` and were only
+        XOR-obfuscated. They are still read so an old mirror replays, and are
+        never written. A line that cannot be decrypted raises `ValueError`.
+        """
+        if text.startswith(ENC_PREFIX):
+            if not self.encryption_key:
+                raise ValueError("git mirror line is encrypted but no encryption key is set "
+                                 "(CHRONICLE_GIT_ENCRYPTION_KEY or git.encryption_key)")
+            raw = base64.b64decode(text[len(ENC_PREFIX):].encode("ascii"))
+            try:
+                plain = self._get_cipher().decrypt(raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], _AAD)
+            except MirrorEncryptionUnavailable:
+                raise
+            except Exception as e:  # cryptography's InvalidTag: wrong key or altered line
+                raise ValueError("git mirror line could not be decrypted: wrong key or "
+                                 "altered file") from e
+            return plain.decode("utf-8")
+        if text.startswith(LEGACY_XOR_PREFIX):
+            if not self.encryption_key:
+                raise ValueError("git mirror line was written by Chronicle 5.12.2 or earlier "
+                                 "with a key, and no encryption key is set")
+            if not self._legacy_read_warned:
+                self._legacy_read_warned = True
+                logger.warning("chronicle: the git mirror %s holds lines from Chronicle 5.12.2 or "
+                               "earlier, whose 'encryption' was only XOR obfuscation. They are "
+                               "read, and new lines use AES-256-GCM, but treat the old lines (and "
+                               "any remote they were pushed to) as readable by anyone who has them.",
+                               self.repo)
+            return _legacy_xor_decrypt(text, self.encryption_key)
+        return text
 
     def _git(self, *args) -> bool:
         return _run_git(self.repo, *args)
@@ -243,6 +333,18 @@ class GitMirror:
         created the repository, stay untracked.
         """
         if not self.enabled:
+            return 0
+        try:
+            self._get_cipher()
+        except MirrorEncryptionUnavailable as e:
+            # A key means the operator asked for encrypted lines. Writing plain
+            # text instead would break that silently, so nothing is written
+            # and the events stay queued for a flush that can encrypt them.
+            if not self._cipher_unavailable_warned:
+                self._cipher_unavailable_warned = True
+                logger.warning("chronicle: git mirror %s not written: %s. Its events stay "
+                               "queued. Install `cryptography`, or remove the key to write "
+                               "plain-text lines, or set git.enabled: false.", self.repo, e)
             return 0
         limit = self.max_batches if max_batches is None else max_batches
         try:
