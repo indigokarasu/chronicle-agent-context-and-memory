@@ -27,11 +27,19 @@ from engine.serialize import HASH_NAME, cjson_dumps, content_hash, decimalize, e
 from engine.store import SCHEMA_VERSION, MemoryStore
 
 
-def make_core():
+def make_core(**extra):
     # Force the offline hashing embedder so tests are deterministic and never
     # probe localhost embedding servers.
     home = temp_home()
-    return ChronicleCore(home, {"embeddings": {"model": "hashing"}}), home
+    return ChronicleCore(home, dict({"embeddings": {"model": "hashing"}}, **extra)), home
+
+
+def make_mirrored_core(case):
+    """A core with the git mirror on (it is off by default since 5.12.3)."""
+    core, home = make_core(git={"enabled": True})
+    case.addCleanup(shutil.rmtree, home, True)
+    core.initialize("s1", principal_id="assistant")
+    return core
 
 
 def unreachable_endpoint():
@@ -329,11 +337,16 @@ class TestInvariants(unittest.TestCase):
         shutil.rmtree(self.home, ignore_errors=True)
 
     def test_P8_durable_enqueue(self):  # I7
-        before_git = self.core.store.count_rows("git_queue")
-        before_jobs = self.core.store.pending_curation_count()
+        core = make_mirrored_core(self)
+        before_git = core.store.count_rows("git_queue")
+        before_jobs = core.store.pending_curation_count()
+        core.capture.observe("My name is Pat", "ok", session_id="s1")
+        self.assertEqual(core.store.count_rows("git_queue"), before_git + 1)
+        self.assertEqual(core.store.pending_curation_count(), before_jobs + 1)
+
+    def test_no_git_queue_with_the_mirror_off(self):  # the default since 5.12.3
         self.core.capture.observe("My name is Pat", "ok", session_id="s1")
-        self.assertEqual(self.core.store.count_rows("git_queue"), before_git + 1)
-        self.assertEqual(self.core.store.pending_curation_count(), before_jobs + 1)
+        self.assertEqual(self.core.store.count_rows("git_queue"), 0)
 
     def test_P12_trigger_independence(self):  # I13
         self.core.capture.observe("My name is Pat and I live in Denver", "ok", session_id="s1")
@@ -801,10 +814,11 @@ class TestCurationHealth(unittest.TestCase):
         self.assertIn("mode", t)
 
     def test_git_mirror_flush(self):  # §26
-        self.core.capture.observe("My name is Pat", "ok", session_id="s1")
-        flushed = self.core.gitmirror.flush()
+        core = make_mirrored_core(self)
+        core.capture.observe("My name is Pat", "ok", session_id="s1")
+        flushed = core.gitmirror.flush()
         self.assertGreaterEqual(flushed, 1)
-        self.assertEqual(self.core.store.git_lag(), 0)
+        self.assertEqual(core.store.git_lag(), 0)
 
 
 # --------------------------------------------------------------------------
