@@ -7,7 +7,15 @@ All notable changes to the Chronicle Hermes plugin. Versioning follows the
 
 **Security**
 
-- **The git mirror is off by default.** It wrote a second, plain-text copy of every event into a git repository under the profile's Hermes home whether or not you asked for one. It now runs only with `git.enabled: true`. If you used the mirror, add `git.enabled: true` under `memory:` in `config.yaml` to keep it. A profile that already has a mirror and never set the key gets one warning at start saying the mirror is no longer written. Setting the key either way silences it.
+- **The git mirror is off by default.** It wrote a second, plain-text copy of every event into a git repository under the profile's Hermes home whether or not you asked for one. It now runs only with `git.enabled: true`. If you used the mirror, keep it with this in `config.yaml`:
+
+  ```yaml
+  memory:
+    git:
+      enabled: true
+  ```
+
+  When the mirror is turned back on, it is given the events written while it was off. A profile that already has a mirror and never set the key gets one warning at start saying the mirror is no longer written. Setting the key either way silences it.
 - **Mirror encryption is real encryption.** With `CHRONICLE_GIT_ENCRYPTION_KEY` or `git.encryption_key` set, each mirror line was XORed with a repeating 32-byte key, which anyone with a few lines of the file can undo. Lines are now encrypted with AES-256-GCM, with a fresh random nonce per line and a key derived from your secret with scrypt. A wrong key or an edited line fails with an error. New lines start with `ENC2:`.
 - **Old mirror lines still replay.** Lines written with a key by 5.12.2 and earlier (`ENC:`) are still read, with one warning, and are never written again. They stay in the repository's history, so treat them, and any remote they were pushed to, as readable by anyone who has a copy.
 - **A key never falls back to plain text.** AES-GCM uses the `cryptography` package, which Hermes installs; Chronicle still declares no dependencies. If a key is set and `cryptography` can't be imported, the mirror writes nothing, keeps its events queued, and logs one warning.

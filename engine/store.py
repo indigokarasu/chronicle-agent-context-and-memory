@@ -3323,6 +3323,27 @@ class MemoryStore:
     def git_lag(self) -> int:
         return self.count_rows("git_queue", "committed=0")
 
+    def queue_unmirrored_for_git(self) -> int:
+        """Queue the events written after the last one the mirror was given.
+
+        Events written while `git.enabled` is off never enter `git_queue`, so
+        turning the mirror back on would leave a gap. The cut-off is the
+        highest `seq` already in `git_queue`; with none, every event is queued.
+        Returns how many were queued.
+        """
+        with self.transaction() as conn:
+            row = conn.execute("SELECT MAX(e.seq) FROM git_queue g "
+                               "JOIN events e ON g.event_id=e.event_id").fetchone()
+            last = row[0] if row is not None else None
+            if last is None:
+                cur = conn.execute("INSERT INTO git_queue(event_id, created_at) "
+                                   "SELECT event_id, ? FROM events ORDER BY seq", (now_iso(),))
+            else:
+                cur = conn.execute("INSERT INTO git_queue(event_id, created_at) "
+                                   "SELECT event_id, ? FROM events WHERE seq > ? ORDER BY seq",
+                                   (now_iso(), last))
+            return cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
+
     def requeue_all_for_git(self, meta_key: str, meta_value: str) -> int:
         """Queue every event of this store for the git mirror once; return how many.
 

@@ -17,6 +17,7 @@ What this pins:
 
 import base64
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -35,11 +36,7 @@ from engine.core import ChronicleCore
 from engine.gitmirror import GitMirror
 from engine.store import MemoryStore
 
-try:
-    import cryptography  # noqa: F401
-    HAVE_CRYPTO = True
-except Exception:  # noqa: BLE001
-    HAVE_CRYPTO = False
+HAVE_CRYPTO = importlib.util.find_spec("cryptography") is not None
 
 HASHING = {"embeddings": {"model": "hashing"}}
 
@@ -223,6 +220,37 @@ class TestUpgradeNotice(_TmpCase):
             core = ChronicleCore(home, dict(HASHING, **{"git": {"enabled": False}}))
         self.addCleanup(core.close)
         self.assertFalse(any("5.12.3" in str(c) for c in warn.call_args_list))
+
+
+class TestReEnableBackfills(_TmpCase):
+    def test_events_written_while_off_reach_the_mirror(self):
+        home = os.path.join(self.root, "home")
+        on = dict(HASHING, git={"enabled": True})
+        core = ChronicleCore(home, on)
+        core.initialize("s1", principal_id="assistant")
+        core.capture.observe("My name is Pat", "ok", session_id="s1")
+        core.gitmirror.flush()
+        mirrored = core.store.count_rows("git_queue")
+        core.close()
+
+        core = ChronicleCore(home, dict(HASHING, git={"enabled": False}))
+        core.initialize("s1", principal_id="assistant")
+        core.capture.observe("I live in Denver", "ok", session_id="s1")
+        events_now = core.store.count_rows("events")
+        self.assertEqual(core.store.count_rows("git_queue"), mirrored)
+        core.close()
+
+        core = ChronicleCore(home, on)
+        self.addCleanup(core.close)
+        self.assertEqual(core.store.count_rows("git_queue"), events_now)
+        self.assertGreater(core.store.git_lag(), 0)
+        core.gitmirror.flush()
+        self.assertEqual(core.store.git_lag(), 0)
+        replayed = []
+        core.gitmirror.replay_from_disk(replayed.append)
+        self.assertEqual(sorted(e["event_id"] for e in replayed),
+                         sorted(r[0] for r in core.store._conn().execute(
+                             "SELECT event_id FROM events").fetchall()))
 
 
 if __name__ == "__main__":

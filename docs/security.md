@@ -87,9 +87,10 @@ The git mirror writes a second copy of every event, as per-day JSONL files, into
 local git repository at `git_repo` (by default `commons/db/chronicle/git` under the
 profile's Hermes home), and pushes it only when `git_remote` is set.
 
-- **It is off by default** (since 5.12.3). Set `git.enabled: true` to turn it on. A
-  profile that already had a mirror and never set the key gets one warning at start
-  saying the mirror is no longer written.
+- **It is off by default** (since 5.12.3). Turn it on with `enabled: true` in a `git:`
+  block under `memory:` in `config.yaml`. Turned back on, it is given the events written
+  while it was off. A profile that already had a mirror and never set the key gets one
+  warning at start saying the mirror is no longer written.
 - **Without a key, the copy is plain JSON**, just as readable as the store itself.
 - **With a key** (`CHRONICLE_GIT_ENCRYPTION_KEY`, or `git.encryption_key`), each line is
   encrypted with AES-256-GCM, a fresh random nonce per line, using a key derived from
