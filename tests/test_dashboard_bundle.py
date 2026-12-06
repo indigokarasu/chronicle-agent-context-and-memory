@@ -45,9 +45,10 @@ class TestManifestPointsAtRealFiles(unittest.TestCase):
                 self.assertTrue((DASH / manifest[key]).is_file(),
                                 "manifest %s %r does not exist in the plugin" % (key, manifest[key]))
 
-    def test_no_tapestry_bundle_ships(self):
-        self.assertFalse((DASH / "dist" / "tapestry.js").exists())
-        self.assertFalse((DASH / "tapestry_api.py").exists())
+    def test_dist_ships_only_the_manifest_entry(self):
+        manifest = json.loads((DASH / "manifest.json").read_text(encoding="utf-8"))
+        shipped = sorted(p.name for p in (DASH / "dist").glob("*.js"))
+        self.assertEqual(shipped, [Path(manifest["entry"]).name])
 
 
 class TestUiCallsOnlyDeclaredRoutes(unittest.TestCase):

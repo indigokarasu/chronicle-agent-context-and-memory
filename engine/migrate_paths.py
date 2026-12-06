@@ -552,6 +552,12 @@ def settle_git_repo(new_repo: str, legacy_repo: str, store, *, enabled: bool,
             return MigrationResult("none", new)
         target = _mirror_marker(new, home)
         if store.get_meta(GIT_META_KEY) == target:
+            # The mirror may have been off for a while (the default since
+            # 5.12.3); give it what was written meanwhile.
+            n = store.queue_unmirrored_for_git()
+            if n:
+                logger.info("chronicle: queued %d events written while the git mirror at %s "
+                            "was off", n, new)
             return MigrationResult("none", new)
         try:
             from .gitmirror import init_git_repo
