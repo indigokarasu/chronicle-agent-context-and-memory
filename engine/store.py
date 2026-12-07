@@ -599,9 +599,15 @@ class MemoryStore:
         """
         raw = self.cfg.get("store.init_busy_timeout_ms", INIT_BUSY_TIMEOUT_MS) \
             if self.cfg else INIT_BUSY_TIMEOUT_MS
-        try:
-            ms = int(raw)
-        except (TypeError, ValueError):
+        if isinstance(raw, bool):
+            ms = 0                       # True is an int to Python, not a timeout
+        elif isinstance(raw, int):
+            ms = raw
+        elif isinstance(raw, float) and raw.is_integer():
+            ms = int(raw)                # 30000.0 from a YAML float; not inf, nan or 1.5
+        elif isinstance(raw, str) and raw.strip().isdigit():
+            ms = int(raw.strip())
+        else:
             ms = 0
         if ms <= 0:
             if not getattr(self, "_bad_init_timeout_warned", False):

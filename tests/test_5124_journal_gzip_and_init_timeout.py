@@ -111,12 +111,17 @@ class TestInitBusyTimeout(unittest.TestCase):
         self.store.cfg = None
         self.assertEqual(self.during_init()[0], 5000)
 
+    def test_whole_numbers_written_other_ways_are_accepted(self):
+        for ok in (30000.0, "30000", " 30000 "):
+            self.store.cfg = Config({"store": {"init_busy_timeout_ms": ok}})
+            self.assertEqual(self.store.init_busy_timeout_ms(), 30000, ok)
+
     def test_the_setting_raises_the_start_up_wait_only(self):
         self.store.cfg = Config({"store": {"init_busy_timeout_ms": 30000}})
         self.assertEqual(self.during_init(), (30000, BUSY_TIMEOUT_MS))
 
     def test_a_bad_value_falls_back_with_one_warning(self):
-        for bad in (0, -1, "soon", None):
+        for bad in (0, -1, "soon", None, True, 1.5, float("inf"), float("nan")):
             self.store._bad_init_timeout_warned = False
             self.store.cfg = Config({"store": {"init_busy_timeout_ms": bad}})
             with self.assertLogs("chronicle.store", logging.WARNING) as logs:
