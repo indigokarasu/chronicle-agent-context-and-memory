@@ -99,6 +99,8 @@ profile's Hermes home), and pushes it only when `git_remote` is set.
   which Hermes installs. If a key is set and `cryptography` cannot be imported, the
   mirror writes nothing and keeps its events queued, with one warning, rather than
   writing plain text.
+- **`git.require_key: true`** makes a missing key work the same way: nothing is written
+  until the key reaches the mirror. Use it when the mirror is pushed to a remote.
 - **5.12.2 and earlier** "encrypted" with a repeating-key XOR, which is obfuscation,
   not encryption. Those `ENC:` lines are still read so an old mirror can be replayed,
   and are never written again. Treat them, and any remote they were pushed to, as

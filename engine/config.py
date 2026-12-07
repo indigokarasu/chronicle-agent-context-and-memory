@@ -387,6 +387,11 @@ DEFAULTS: dict[str, Any] = {
         # journal_size_limit: WAL size cap in bytes; 64 MB prevents unbounded
         # growth (reached 160 MB before; WAL is checkpointed hourly).
         "journal_size_limit": 67108864,
+        # init_busy_timeout_ms: how long start-up (schema, migration, the first
+        # write in core.initialize()) waits on another process's write lock
+        # before the context engine falls back and retries later. The
+        # steady-state wait stays 30 s either way.
+        "init_busy_timeout_ms": 5000,
     },
     # Default = auto: detect a running local OpenAI-compatible server (base_url
     # null → LM Studio :1234, Ollama :11434, llama.cpp :8080, or
@@ -1509,7 +1514,9 @@ DEFAULTS: dict[str, Any] = {
     # takes precedence and is the right place for it) makes each mirror line
     # AES-256-GCM encrypted, with a key derived by scrypt. None writes plain
     # JSON lines. A key with no `cryptography` package writes nothing rather
-    # than plain text. Lines from 5.12.2 and earlier (`ENC:`, XOR only) are
+    # than plain text. `require_key: true` makes a missing key the same: the
+    # mirror writes nothing instead of plain JSON (5.12.4). Lines from 5.12.2
+    # and earlier (`ENC:`, XOR only) are
     # still read, never written.
     #
     # `max_flush_batches` bounds one GitMirror.flush() to that many commits of
@@ -1518,7 +1525,7 @@ DEFAULTS: dict[str, Any] = {
     # shutdown would write and commit all of it before the host could exit.
     # What is left is written by the next flush.
     "git": {"enabled": False, "max_commit_rows": 1000, "max_lag_minutes": 30,
-            "snapshot_interval": "0 * * * *", "encryption_key": None,
+            "snapshot_interval": "0 * * * *", "encryption_key": None, "require_key": False,
             "max_flush_batches": 10},
 
     # Context-engine slot (§27 context:)
