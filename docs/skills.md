@@ -5,7 +5,7 @@ None of these are required. Each is an optional Hermes skill in its own reposito
 A skill hands data to Chronicle in one of three ways:
 
 - It keeps its own SQLite database, which Chronicle searches read-only. The records stay in that file; Chronicle keeps pointers and vectors so recall can find them. List each database under `federation.local_dbs` and set `retrieval.federated_channel: true`, which is off by default.
-- It writes journal files to `~/.hermes/commons/journals/`, which Chronicle reads when `sources.ocas_journals` is enabled (the default is `auto`).
+- It writes journal files to `~/.hermes/commons/journals/`, which Chronicle reads when `sources.ocas_journals` is enabled (the default is `auto`). Gzipped journals (`.gz`, `.gzip`) are read too.
 - It records facts through Chronicle's own tools or scripts.
 
 ## Structured data

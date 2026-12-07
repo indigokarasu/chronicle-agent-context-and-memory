@@ -177,6 +177,8 @@ class GitMirror:
         self.encryption_key = _hostsecret.get("CHRONICLE_GIT_ENCRYPTION_KEY") or cfg.get("git.encryption_key")
         self._cipher = None              # built on first use: the key derivation costs ~50 ms
         self._cipher_unavailable_warned = False
+        self.require_key = bool(cfg.get("git.require_key", False))
+        self._key_missing_warned = False
         self._legacy_read_warned = False
 
     def _get_cipher(self):
@@ -333,6 +335,17 @@ class GitMirror:
         created the repository, stay untracked.
         """
         if not self.enabled:
+            return 0
+        if self.require_key and not self.encryption_key:
+            # The operator said every mirror line must be encrypted, and no key
+            # reached this process (unset, or read with no profile secret scope
+            # active). Writing would put plain text where they asked for none.
+            if not self._key_missing_warned:
+                self._key_missing_warned = True
+                logger.warning("chronicle: git mirror %s not written: git.require_key is true "
+                               "and no encryption key is set for this profile "
+                               "(CHRONICLE_GIT_ENCRYPTION_KEY or git.encryption_key). Its "
+                               "events stay queued.", self.repo)
             return 0
         try:
             self._get_cipher()
