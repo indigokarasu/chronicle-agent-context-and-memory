@@ -387,6 +387,11 @@ DEFAULTS: dict[str, Any] = {
         # journal_size_limit: WAL size cap in bytes; 64 MB prevents unbounded
         # growth (reached 160 MB before; WAL is checkpointed hourly).
         "journal_size_limit": 67108864,
+        # init_busy_timeout_ms: how long start-up (schema, migration, the first
+        # write in core.initialize()) waits on another process's write lock
+        # before the context engine falls back and retries later. The
+        # steady-state wait stays 30 s either way.
+        "init_busy_timeout_ms": 5000,
     },
     # Default = auto: detect a running local OpenAI-compatible server (base_url
     # null → LM Studio :1234, Ollama :11434, llama.cpp :8080, or

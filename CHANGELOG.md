@@ -3,6 +3,21 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.12.4
+
+**Fixes**
+
+- **Gzipped skill journals are read.** Journals that had been rotated and gzipped (`.gz`, `.gzip`) were opened as plain text, failed, and were skipped, so they never reached memory. They are now read through gzip. A journal with a few bytes that aren't valid UTF-8 is read with replacement characters instead of being skipped, and a truncated gzip file is skipped without stopping the rest.
+- **The start-up lock wait can be raised.** Start-up gives up on another process's write lock after 5 seconds, then the context engine falls back and tries again later. On a large store that the dashboard or scripts also open, that can mean many slow starts. The new `store.init_busy_timeout_ms` setting raises it:
+
+  ```yaml
+  memory:
+    store:
+      init_busy_timeout_ms: 30000
+  ```
+
+  The default stays 5 seconds, and the wait during normal use stays 30 seconds. A value that isn't a positive number of milliseconds falls back to 5 seconds with one warning.
+
 ## 5.12.3
 
 **Security**

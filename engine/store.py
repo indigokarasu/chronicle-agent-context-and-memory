@@ -201,6 +201,11 @@ SCHEMA_VERSION = 20
 # caller that can degrade and retry — the context engine falls back to heuristic
 # compression and re-inits later — so blocking it for the full steady-state
 # timeout buys nothing and stalls the host session instead.
+#
+# `store.init_busy_timeout_ms` overrides the start-up value. A large store
+# shared with other processes (the dashboard, maintenance scripts) can need
+# longer than 5 s at start-up; raising it trades a slower first turn for fewer
+# heuristic-fallback starts.
 BUSY_TIMEOUT_MS = 30000
 INIT_BUSY_TIMEOUT_MS = 5000
 
@@ -586,6 +591,26 @@ class MemoryStore:
         self.close()
         return False
 
+    def init_busy_timeout_ms(self) -> int:
+        """The start-up busy timeout: `store.init_busy_timeout_ms`, or 5000.
+
+        A value that is not a positive whole number of milliseconds falls back
+        to the default with one warning, rather than turning the wait off.
+        """
+        raw = self.cfg.get("store.init_busy_timeout_ms", INIT_BUSY_TIMEOUT_MS) \
+            if self.cfg else INIT_BUSY_TIMEOUT_MS
+        try:
+            ms = int(raw)
+        except (TypeError, ValueError):
+            ms = 0
+        if ms <= 0:
+            if not getattr(self, "_bad_init_timeout_warned", False):
+                self._bad_init_timeout_warned = True
+                logger.warning("chronicle: store.init_busy_timeout_ms=%r is not a positive "
+                               "number of milliseconds; using %d", raw, INIT_BUSY_TIMEOUT_MS)
+            return INIT_BUSY_TIMEOUT_MS
+        return ms
+
     @contextmanager
     def init_busy_timeout(self):
         """Run a block with the short start-up busy timeout, then restore.
@@ -605,7 +630,7 @@ class MemoryStore:
         # so nesting (a cold ChronicleCore.get() inside an init block) cannot
         # hand the outer block back the steady-state timeout half way through.
         prev = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-        conn.execute("PRAGMA busy_timeout=%d" % int(INIT_BUSY_TIMEOUT_MS))
+        conn.execute("PRAGMA busy_timeout=%d" % self.init_busy_timeout_ms())
         try:
             yield conn
         finally:

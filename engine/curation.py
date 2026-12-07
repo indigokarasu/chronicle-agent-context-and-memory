@@ -31,6 +31,7 @@ are no longer listed as merely-unscheduled above either.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import logging
@@ -103,6 +104,23 @@ _SESSION_SUMMARY_MAX_CHARS = 4000
 def _backoff_seconds(attempt: int) -> int:
     return min(_BACKOFF_CAP, _BACKOFF_BASE * (2 ** max(0, attempt - 1)))
 
+
+
+def _read_journal(fp):
+    """One journal file as text, or None if it cannot be read.
+
+    Rotated journals are gzipped (`.gz`, `.gzip`) and are read through gzip.
+    Bytes that are not UTF-8 become U+FFFD rather than skipping the whole
+    file, and a truncated gzip counts as unreadable.
+    """
+    try:
+        if fp.endswith((".gz", ".gzip")):
+            with gzip.open(fp, "rt", encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except (OSError, EOFError):
+        return None
 
 class JobDeferred(Exception):
     """A task asking to be retried later instead of completed or failed (§17.3).
@@ -1168,10 +1186,8 @@ class CurationWorker:
                 fp = os.path.join(path, fn)
                 if not os.path.isfile(fp):
                     continue
-                try:
-                    with open(fp, "r", encoding="utf-8") as fh:
-                        text = fh.read()
-                except OSError:
+                text = _read_journal(fp)
+                if text is None:
                     continue
                 # Skill journals are written by the agent's own runs, not by the
                 # user: kept for recall, never read as the user's words.

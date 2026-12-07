@@ -142,6 +142,7 @@ shown here as though it did.
 Option | Default | Purpose
 -------|---------|--------
 `db_path` | `~/.hermes/commons/db/chronicle/chronicle.db` | SQLite database location
+`store.init_busy_timeout_ms` | `5000` | How long start-up waits on another process's write lock before the context engine falls back and retries later. Raise it (for example to `30000`) for a large store that the dashboard or scripts also open. The steady-state wait is 30 s either way
 `embeddings.allow_remote` | `false` | Permit embedding memory excerpts on an off-host endpoint
 `extraction.llm.allow_remote` | `false` | Permit POSTing raw excerpts to an off-host LLM extractor
 `maintenance.enabled` | `true` | Master switch for the in-process maintenance cadence
