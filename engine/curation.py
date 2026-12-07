@@ -38,6 +38,7 @@ import logging
 import os
 import time
 import urllib.parse
+import zlib
 
 from . import access, passages, sweeps
 from . import entities as ents
@@ -106,21 +107,29 @@ def _backoff_seconds(attempt: int) -> int:
 
 
 
-def _read_journal(fp):
-    """One journal file as text, or None if it cannot be read.
+def _read_journal(fp, keep_chars=4000):
+    """The first `keep_chars` characters of a journal, or None if unreadable.
 
     Rotated journals are gzipped (`.gz`, `.gzip`) and are read through gzip.
-    Bytes that are not UTF-8 become U+FFFD rather than skipping the whole
-    file, and a truncated gzip counts as unreadable.
+    Only the kept head is held in memory; the rest is read in chunks and
+    dropped, so a small gzip that expands to gigabytes costs time, not memory,
+    and a file damaged past the head is still noticed. Bytes that are not
+    UTF-8 become U+FFFD rather than skipping the file. A truncated or corrupt
+    gzip counts as unreadable.
     """
     try:
         if fp.endswith((".gz", ".gzip")):
-            with gzip.open(fp, "rt", encoding="utf-8", errors="replace") as fh:
-                return fh.read()
-        with open(fp, "r", encoding="utf-8", errors="replace") as fh:
-            return fh.read()
-    except (OSError, EOFError):
+            fh = gzip.open(fp, "rt", encoding="utf-8", errors="replace")
+        else:
+            fh = open(fp, "r", encoding="utf-8", errors="replace")
+        with fh:
+            head = fh.read(keep_chars)
+            while fh.read(65536):
+                pass
+        return head
+    except (OSError, EOFError, zlib.error):
         return None
+
 
 class JobDeferred(Exception):
     """A task asking to be retried later instead of completed or failed (§17.3).
@@ -1186,12 +1195,11 @@ class CurationWorker:
                 fp = os.path.join(path, fn)
                 if not os.path.isfile(fp):
                     continue
-                text = _read_journal(fp)
-                if text is None:
+                excerpt = _read_journal(fp, 4000)
+                if excerpt is None:
                     continue
                 # Skill journals are written by the agent's own runs, not by the
                 # user: kept for recall, never read as the user's words.
-                excerpt = text[:4000]
                 self.core.capture.append("observed",
                                          {"source_type": "ocas_journal", "excerpt": excerpt,
                                           "source_ref": fp,

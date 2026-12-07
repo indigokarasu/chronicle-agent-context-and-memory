@@ -73,6 +73,22 @@ class TestGzippedJournals(unittest.TestCase):
         self.assertEqual(self.ingest(), {"fine.txt": "fine\n"})
 
 
+    def test_corrupt_deflate_data_is_skipped_and_the_rest_still_read(self):
+        whole = bytearray(gzip.compress(os.urandom(20000)))
+        for i in range(20, 60):
+            whole[i] ^= 0xFF
+        Path(self.dir, "corrupt.gz").write_bytes(bytes(whole))
+        Path(self.dir, "fine.txt").write_text("fine\n", encoding="utf-8")
+        self.assertEqual(self.ingest(), {"fine.txt": "fine\n"})
+
+    def test_only_the_head_is_kept(self):
+        with gzip.open(os.path.join(self.dir, "big.gz"), "wt", encoding="utf-8") as fh:
+            fh.write("a" * 3000 + "b" * 200000)
+        got = self.ingest()["big.gz"]
+        self.assertEqual(len(got), 4000)
+        self.assertEqual(got, "a" * 3000 + "b" * 1000)
+
+
 class TestInitBusyTimeout(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="chron_init_timeout_")
