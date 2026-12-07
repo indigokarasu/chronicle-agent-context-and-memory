@@ -18,6 +18,10 @@ All notable changes to the Chronicle Hermes plugin. Versioning follows the
 
   The default stays 5 seconds, and the wait during normal use stays 30 seconds. A value that isn't a positive number of milliseconds falls back to 5 seconds with one warning.
 
+**Added**
+
+- **`git.require_key`.** With `git.require_key: true`, the git mirror writes nothing unless its encryption key reached it, and keeps its events queued with one warning. Without it, a key that is missing or unreadable (for example, read outside a profile's secret scope) means plain-text lines. Turn it on whenever the mirror is pushed to a remote.
+
 ## 5.12.3
 
 **Security**
