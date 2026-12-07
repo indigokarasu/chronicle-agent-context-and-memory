@@ -253,5 +253,30 @@ class TestReEnableBackfills(_TmpCase):
                              "SELECT event_id FROM events").fetchall()))
 
 
+class TestRequireKey(_TmpCase):
+    def test_no_key_writes_nothing_and_keeps_events_queued(self):
+        store = self.store()
+        _queue(store, 3)
+        m = GitMirror(store, _Cfg({"git.enabled": True, "git.require_key": True}),
+                      repo=os.path.join(self.root, "m"))
+        with self.assertLogs("chronicle.gitmirror", logging.WARNING) as logs:
+            self.assertEqual(m.flush(), 0)
+            self.assertEqual(m.flush(), 0)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("require_key", logs.output[0])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "m", "events")))
+        self.assertEqual(len(store.get_unflushed_git_events(limit=10)), 3)
+
+    @unittest.skipUnless(HAVE_CRYPTO, "cryptography is not installed")
+    def test_with_a_key_it_writes_encrypted_lines(self):
+        store = self.store()
+        _queue(store, 2)
+        m = GitMirror(store, _Cfg({"git.enabled": True, "git.require_key": True,
+                                   "git.encryption_key": "k" * 40}),
+                      repo=os.path.join(self.root, "m"))
+        self.assertEqual(m.flush(), 2)
+        self.assertTrue(all(ln.startswith("ENC2:") for ln in self.lines(m.repo)))
+
+
 if __name__ == "__main__":
     unittest.main()
