@@ -55,7 +55,9 @@ jobs:
           cp docs/*.md dist/chronicle/docs/
           # docs/operations.md "Check that it works" runs this from the plugin folder
           mkdir -p dist/chronicle/scripts
-          cp scripts/recall_check.py dist/chronicle/scripts/
+          cp scripts/recall_check.py scripts/check_connector.py dist/chronicle/scripts/
+          # docs/server.md: the memory server runs from this folder too
+          cp -R chronicle_server dist/chronicle/
           cp dashboard/manifest.json dashboard/plugin_api.py dist/chronicle/dashboard/
           # the UI the manifest names (dist/index.js)
           cp -R dashboard/dist dist/chronicle/dashboard/dist

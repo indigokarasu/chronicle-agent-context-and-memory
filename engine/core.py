@@ -18,6 +18,7 @@ try:
     from . import access
     from .capture import CaptureEngine, Reaper
     from .config import Config, expand_env_refs
+    from .connectors import ConnectorProvider, hub_for
     from .curation import CurationWorker
     from .derivation import DerivationEngine
     from .embeddings import get_embedder
@@ -44,6 +45,7 @@ except ImportError:  # direct module execution / standalone tooling
     import access
     from capture import CaptureEngine, Reaper
     from config import Config, expand_env_refs
+    from connectors import ConnectorProvider, hub_for
     from curation import CurationWorker
     from derivation import DerivationEngine
     from embeddings import get_embedder
@@ -172,6 +174,9 @@ class ChronicleCore:
         # config — so it is safe on the default path, where host_model.piggyback
         # is False and not one of its methods is ever called.
         self.host_model = HostModelRegistry(self.store, self.cfg)
+        # Connectors (engine/connectors.py): empty until bind_capabilities loads the
+        # ones the config names. Building the hub opens no file.
+        self.connectors = hub_for(self)
         self.tools = Tools(self)
         self.curation = CurationWorker(self)
         # §A12: `reaper.enabled` was declared and read by nothing, so the one
@@ -377,6 +382,10 @@ class ChronicleCore:
     def bind_capabilities(self):
         self.federation.bind()
         register_local_dbs(self.federation, self.cfg)
+        if not self.connectors.items:
+            self.connectors.load(self.cfg.get("federation.connectors", []))
+            for hosted in self.connectors.items.values():
+                self.federation.register(ConnectorProvider(hosted), declared_by="config", precedence=20)
 
     def abandon_after(self, session_id, branch_point_seq):
         """Mark a session's post-rewind observed events as abandoned (I16)."""

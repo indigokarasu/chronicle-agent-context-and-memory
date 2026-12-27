@@ -1,6 +1,6 @@
 # Security
 
-Two settings decide whether memory content may leave this host. Chronicle does not
+Two settings decide whether memory content may leave this host, apart from the clients you let into the memory server. Chronicle does not
 encrypt its store; the optional git mirror can encrypt the copy it writes. To report a
 vulnerability, see [SECURITY.md](../SECURITY.md).
 
@@ -23,11 +23,11 @@ host or its private network**:
 
 `0.0.0.0` and `::` in the table above are **destinations, not bind
 addresses**: they classify where memory content may be *sent*, and connecting
-to either targets this host. Chronicle opens **no listening socket** — nothing
-in the engine accepts inbound connections — and the dashboard dev harness
-(`dashboard/web/harness/server.py`) binds `127.0.0.1` explicitly. This table
-governs egress of memory-bearing requests, not network exposure: exposure is a
-separate question, answered by your own firewall.
+to either targets this host. The Hermes plugin opens **no listening socket**:
+nothing in the engine accepts inbound connections, and the dashboard dev harness
+(`dashboard/web/harness/server.py`) binds `127.0.0.1` explicitly. The
+[memory server](#the-memory-server) does listen, and only when you start it. This
+table governs egress of memory-bearing requests, not network exposure.
 
 The scheme does not decide anything: `https://` to an address on your private network is
 allowed, and `http://` to a public address is refused. Only where the host resolves counts.
@@ -45,6 +45,32 @@ To deliberately send memory excerpts to a remote endpoint, set
 default to `false`. With them true, Chronicle logs one warning stating plainly that
 memory content is leaving the host, and the local-first guarantee no longer applies to
 that deployment.
+
+## The memory server
+
+`python3 -m chronicle_server serve` listens for agents ([guide](server.md)). Nothing starts it
+for you, and the Hermes plugin never does.
+
+- **Where it listens.** `127.0.0.1` unless you change `listen.host`. Another address is refused
+  until `listen.allowed_hosts` names the hosts clients use. A request for any other host, or from
+  a web page whose origin is not in `listen.allowed_origins`, is refused, so a page in your browser
+  cannot reach it. It speaks plain HTTP: put HTTPS in front of it before anything else can reach it.
+- **Who gets in.** Each client has its own token. The server keeps only its SHA-256 hash.
+  `client off NAME` takes effect on the next request, and a damaged `clients.json` lets nobody in.
+  Whoever holds a token is that client, so treat it like a password. Over stdio there is no token:
+  the agent starts the server itself, as you.
+- **What a client may do.** Only what `clients.json` lists. A read client's calls run on database
+  connections opened read-only. An error message never contains a path or a query.
+- **What is hidden.** Private keys, API keys, passwords, PINs, one-time codes, card, bank and US
+  government ID numbers, and the secret part of sign-in links are replaced with `«hidden: ...»` in
+  every answer, in the call log, and in the search index. This is a set of patterns
+  (`engine/mask.py`), not a guarantee: a secret that nothing marks as one can pass.
+- **What it writes.** Its own folder, readable by you alone. `logs/calls.jsonl` holds each call and
+  its arguments; `log.arguments: false` leaves the arguments out.
+
+A [connector](connectors.md) is code that runs inside Chronicle, under Hermes or in the server. Only
+files your config names are loaded. It cannot change an outside service unless the config names the
+action, and it cannot write memory: the facts it proposes wait for review.
 
 ## Credentials come from the active profile
 

@@ -4521,20 +4521,20 @@ class RetrievalEngine:
                 if r not in roots:
                     roots.append(r)
             if not roots:                        # a place or merchant, named by its own record
-                places, kept = self._records_named(entity_id), []
+                places, kept = self._records_named(entity_id, principal), []
                 for ref, disp in places:        # one place held by two stores is ONE answer
                     if not any(ref in self._merge_family(k) for k, _ in kept):
                         kept.append((ref, disp))
                 places = kept
                 if len(places) > 1:
                     return [{"kind": "ambiguous", "entity_id": ref, "name": disp,
-                             "records": self._mention_counts(ref, [ref])} for ref, disp in places]
+                             "records": self._mention_counts(ref, [ref], principal)} for ref, disp in places]
                 if places:
                     entity_id = places[0][0]
             if len(roots) > 1:
                 return [{"kind": "ambiguous", "entity_id": r,
                          "name": (self.store.get_belief("entities", r) or {}).get("name"),
-                         "records": self._mention_counts(r)} for r in roots]
+                         "records": self._mention_counts(r, None, principal)} for r in roots]
             if roots:
                 entity_id = roots[0]
         elif entity_id:
@@ -4555,15 +4555,27 @@ class RetrievalEngine:
             "facts", "entity_id IN (%s) AND status='active'" % ",".join("?" * len(family)),
             tuple(family), 50)
         out.extend([self._render_fact(r) for r in rows if self._readable(r, principal, "*", None)])
-        out.extend(self._entity_records(entity_id, family))
+        out.extend(self._entity_records(entity_id, family, principal))
         return out
 
-    def _records_named(self, name):
+    def _source_readable(self, provider, principal) -> bool:
+        """May `principal` read the records of this connected source?
+
+        The same decision LocalDBProvider makes for a row it reads itself: the
+        source's declared `read_acl`, inside the `principals:` topology. A
+        record rendered from the mentions index is a copy of such a row, so it
+        answers to the same rule; `ask_about` used to return it without asking."""
+        db = self._local_db(provider)
+        acl = db.read_acl if db is not None else access.DEFAULT_ACL
+        return access.can_read(acl, self.active_principal, principal or self.active_principal)
+
+    def _records_named(self, name, principal=None):
         """Records of the stores that hold non-person entities (the `id_prefix`
         entity sources: places, merchants) whose own name is `name`, as
         (external_id, display)."""
         srcs = (self.cfg.get("mentions.entity_sources", []) if self.cfg is not None else []) or []
         provs = sorted({str(s.get("id_prefix", "")).rstrip(":") for s in srcs if s.get("id_prefix")})
+        provs = [p for p in provs if self._source_readable(p, principal)]
         if not provs or not str(name or "").strip():
             return []
         try:
@@ -4615,16 +4627,17 @@ class RetrievalEngine:
             pass
         return ids
 
-    def _mention_counts(self, entity_id, family=None) -> dict:
+    def _mention_counts(self, entity_id, family=None, principal=None) -> dict:
         ids = tuple(family or self._merge_family(entity_id))
         try:
-            return dict(self.store._conn().execute(
+            counts = dict(self.store._conn().execute(
                 "SELECT provider, count(DISTINCT external_ref) FROM entity_mentions WHERE entity_id IN (%s) GROUP BY provider"
                 % ",".join("?" * len(ids)), ids).fetchall())
+            return {p: n for p, n in counts.items() if self._source_readable(p, principal)}
         except Exception:
             return {}
 
-    def _entity_records(self, entity_id, family=None):
+    def _entity_records(self, entity_id, family=None, principal=None):
         """Records that involve this entity by a hard identifier (engine/mentions.py):
         its own source record first, then the most recent others, rendered like any
         federated result. Empty when the index has not been built."""
@@ -4638,21 +4651,29 @@ class RetrievalEngine:
         marks = ",".join("?" * len(ids))
         try:
             conn = self.store._conn()
+            # Sources this principal may not read are left out in the query, not
+            # after it, so they cannot use up the `recent_limit` rows either.
+            provs = [r[0] for r in conn.execute(
+                "SELECT DISTINCT provider FROM entity_mentions WHERE entity_id IN (%s)" % marks, ids)
+                if self._source_readable(r[0], principal)]
+            pmarks = ",".join("?" * len(provs))
             own = conn.execute(
                 "SELECT m.provider, m.external_ref, m.role, '' FROM entity_mentions m "
                 "JOIN pointers p ON p.provider=m.provider AND p.external_id=m.external_ref "
-                "WHERE m.entity_id IN (%s) AND m.method='id' LIMIT 1" % marks, ids).fetchall()
+                "WHERE m.entity_id IN (%s) AND m.provider IN (%s) AND m.method='id' LIMIT 1"
+                % (marks, pmarks), (*ids, *provs)).fetchall()
             if not own and ":" in str(entity_id):     # a place/merchant: its record is its profile
                 prov = str(entity_id).split(":", 1)[0]
-                if conn.execute("SELECT 1 FROM pointers WHERE provider=? AND external_id=?",
-                                (prov, entity_id)).fetchone():
+                if self._source_readable(prov, principal) and conn.execute(
+                        "SELECT 1 FROM pointers WHERE provider=? AND external_id=?",
+                        (prov, entity_id)).fetchone():
                     own = [(prov, entity_id, "id", "")]
             recent = conn.execute(
                 "SELECT DISTINCT m.provider, m.external_ref, m.role, %s AS d FROM entity_mentions m "
                 "JOIN pointers p ON p.provider=m.provider AND p.external_id=m.external_ref "
-                "WHERE m.entity_id IN (%s) AND m.method!='id' AND m.external_ref != ? "
-                "ORDER BY d DESC LIMIT ?" % (date, marks),
-                ids + (str(entity_id), limit)).fetchall()
+                "WHERE m.entity_id IN (%s) AND m.provider IN (%s) AND m.method!='id' AND m.external_ref != ? "
+                "ORDER BY d DESC LIMIT ?" % (date, marks, pmarks),
+                (*ids, *provs, str(entity_id), limit)).fetchall()
         except Exception:
             return []
         rows = own + recent
@@ -4660,7 +4681,7 @@ class RetrievalEngine:
             return []
         rendered = self._render_projections(["proj:%s:%s" % (p, ref) for p, ref, _r, _d in rows])
         out = [{"kind": "records_summary", "entity_id": entity_id,
-                "counts": self._mention_counts(entity_id, ids)}]
+                "counts": self._mention_counts(entity_id, ids, principal)}]
         for p, ref, role, d in rows:
             text = rendered.get("proj:%s:%s" % (p, ref))
             if text:
