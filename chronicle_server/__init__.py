@@ -11,8 +11,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:                 # `engine` is this package's neighbour in the checkout
+if sys.path[:1] != [str(ROOT)]:               # `engine` is this package's neighbour in the checkout
     sys.path.insert(0, str(ROOT))
+
+import engine  # noqa: E402
+
+if Path(engine.__file__).resolve().parent.parent != ROOT:     # never a mix of two copies, say while trying a new one
+    raise ImportError("this server is in %s, but Chronicle's engine was already loaded from %s"
+                      % (ROOT, Path(engine.__file__).resolve().parent))
 
 
 def _version() -> str:

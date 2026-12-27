@@ -16,8 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import fixtures_connector as demo
 from _tmp_support import temp_home
@@ -36,6 +35,7 @@ try:
 except ImportError:
     numpy = None
 
+ROOT = Path(__file__).parent.parent
 LETTERS = [
     (1, "Pottery fair", "Stalls open at nine, bring the blue bowls", "2026-02-01", "work", None),
     (2, "Re: Pottery fair", "The kiln is booked for Thursday", "2026-02-03", "work", None),
@@ -202,6 +202,95 @@ class TestLimits(Base):
         with sqlite3.connect(self.home / "index" / "index.db") as c:
             self.assertNotIn("4821", "".join(r[0] for r in c.execute("SELECT body FROM docs")))
         c.close()
+
+
+class TestHide(Base):
+    """A client may read a source, but not the records that hold a word of its hide rule."""
+    ASK = [("memory_search", {"query": "boiler heating Fakeville March"}), ("memory_search", {"query": "boiler", "source": "letters"}),
+           ("memory_answer", {"query": "when does Fakeville Heating service the boiler"}), ("memory_about", {"name": "Boiler service"}),
+           ("memory_about", {"name": "Fakeville Heating"}), ("connector_read", {"connector": "letters", "query": "boiler"}),
+           ("connector_read", {"connector": "letters", "method": "get", "id": "3"}),
+           ("connector_read", {"connector": "letters", "method": "changes"})]
+
+    def said(self, m, who, tool, args):
+        return json.dumps(self.run_as(m, who, tool, **args)).lower()
+
+    def test_a_hidden_record_is_in_no_answer(self):
+        for meaning in (False, True) if numpy else (False,):
+            m = self.memory(meaning=meaning)
+            for tool, args in self.ASK:
+                self.set_client("phone", hide=None)
+                self.assertIn("fakeville heating", self.said(m, "phone", tool, args), (tool, args))
+                self.set_client("phone", hide={"letters": ["FAKEVILLE   heating"]})       # case and spaces do not matter
+                self.assertNotIn("12 march", self.said(m, "phone", tool, args), (tool, args))
+            self.assertIn("kiln", self.said(m, "phone", "memory_search", {"query": "kiln"}))      # the rest stays
+            self.assertEqual(len(self.run_as(m, "phone", "connector_read", connector="letters", method="changes")["records"]), 2)
+            self.assertIn("12 march", self.said(m, "desk", "memory_search", {"query": "boiler"}))      # nobody else's rule
+
+    def test_every_passage_of_a_long_record_goes(self):
+        with sqlite3.connect(self.letters) as c:
+            c.execute("INSERT INTO letters VALUES(9, 'Attic list', ?, '2026-02-05', 'home', NULL)",
+                      ("The cello stands by the window. " + "Boxes and more boxes. " * 200 + "Signed, the zebra keeper.",))
+        c.close()
+        m = self.memory()
+        self.assertIn("cello", self.said(m, "phone", "memory_search", {"query": "cello window"}))
+        self.set_client("phone", hide={"letters": ["zebra"]})
+        self.assertEqual(self.run_as(m, "phone", "memory_search", query="cello window")["memories"], [])
+
+    def test_a_persons_card_and_the_facts_a_source_proposes(self):
+        m = self.memory()
+        self.assertIn("pat", self.said(m, "desk", "memory_about", {"name": "Pat"}))
+        self.run_as(m, "desk", "connector_review", collect="people")
+        waiting = self.run_as(m, "desk", "connector_review")["proposals"]
+        self.assertTrue(waiting)
+        self.set_client("desk", hide={"people": ["pat"]})
+        self.assertEqual(self.run_as(m, "desk", "memory_about", name="Pat")["results"], [])
+        self.assertEqual(self.run_as(m, "desk", "connector_review")["proposals"], [])
+        for args in ({"collect": "people"}, {"proposal_id": waiting[0]["proposal_id"], "decision": "accept"}):
+            self.assertIn("error", self.run_as(m, "desk", "connector_review", **args))
+
+    def test_saved_memories(self):
+        m = self.memory()
+        for tool_args in ({"content": "The surprise party is in the barn"},
+                          {"content": "a surprise trip", "subject": "Barnaby", "attribute": "birthday_plan"}):
+            kept = self.run_as(m, "desk", "memory_remember", **tool_args)["belief_id"]
+            for rule in ({"memory": ["surprise"]}, {"*": ["surprise"]}):
+                self.set_client("desk", hide=None)
+                for tool, args in (("memory_search", {"query": "surprise barn Barnaby"}), ("memory_about", {"name": "Barnaby"})):
+                    if tool == "memory_search" or "subject" in tool_args:
+                        self.assertIn("surprise", self.said(m, "desk", tool, args))
+                self.set_client("desk", hide=rule)
+                for tool, args in (("memory_search", {"query": "surprise barn Barnaby"}), ("memory_about", {"name": "Barnaby"}),
+                                   ("memory_answer", {"query": "surprise barn"})):
+                    self.assertNotIn(kept, self.said(m, "desk", tool, args))
+                self.assertEqual(self.run_as(m, "desk", "memory_forget", belief_id=kept), {"error": "no such memory"})
+            self.set_client("desk", hide=None)
+
+    def test_a_rule_with_a_mistake_opens_nothing(self):
+        m = self.memory()
+        self.set_client("phone", hide={"leters": ["boiler"]})
+        for tool, args in self.ASK:
+            self.assertIn("leters", self.run_as(m, "phone", tool, **args)["error"])
+        for wrong in ([], {"letters": "boiler"}, {"letters": []}, {"letters": [" "]}, {"letters": [3]}):
+            with self.assertRaises(SettingsError):
+                self.set_client("phone", hide=wrong)
+
+
+class TestOwnFiles(unittest.TestCase):
+    """A copy of the server runs its own code, also when another copy is installed beside it."""
+
+    def test_another_copy_on_the_path_is_not_used(self):
+        other = Path(temp_home())
+        (other / "engine").mkdir()
+        (other / "engine" / "__init__.py").write_text("WRONG = True\n", encoding="utf-8")
+        for first, ok in (("", True), ("import engine; ", False)):
+            code = ("import sys; sys.path[:0] = [%r, %r]; %simport chronicle_server, engine.mask; "
+                    "print(engine.mask.__file__)") % (str(other), str(ROOT), first)
+            r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=str(other), timeout=60)
+            if ok:
+                self.assertEqual(r.stdout.strip(), str(ROOT / "engine" / "mask.py"), r.stderr)
+            else:
+                self.assertIn("already loaded from", r.stderr)
 
 
 class TestSearch(Base):

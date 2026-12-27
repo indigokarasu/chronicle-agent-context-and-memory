@@ -8,6 +8,9 @@ clients.json holds one entry per agent. The file is the only place access is dec
   reads         whose saved memories it may read: owner names, or ["*"] for every owner
   sources       which connected sources it may read: source names, or ["*"]
   can_change    "own" (only what it saved) or "any" (any memory it may read)
+  hide          optional: records it may not see in a source it may read, as {source: [words]}.
+                A record is left out when its type, title or text holds one of the words. The
+                source "memory" is the saved memories, and "*" is everything
   tools         optional: only these tools, out of those its access allows
   enabled       false turns the client off
 
@@ -24,24 +27,40 @@ from pathlib import Path
 
 from .settings import NAME, RESERVED, SettingsError, _unknown, write_private
 
-FIELDS = {"id", "token_sha256", "access", "reads", "sources", "can_change", "tools", "enabled"}
+FIELDS = {"id", "token_sha256", "access", "reads", "sources", "can_change", "hide", "tools", "enabled"}
 
 
 def digest(token: str) -> str:
     return hashlib.sha256(token.strip().encode("utf-8", "replace")).hexdigest()
 
 
+def plain(s) -> str:
+    return " ".join(str(s or "").lower().split())
+
+
+def hidden(client, source):
+    """What tells whether this client may not see a record of `source`, from its texts. None without such a rule."""
+    rules = client.get("hide") or {}
+    words = sorted({plain(w) for k in (source, "*") for w in rules.get(k, ())})
+    if not words:
+        return None
+    return lambda *texts: any(w in t for t in map(plain, texts) for w in words)
+
+
 def _check(c) -> dict:
     _unknown(c, FIELDS, "clients.json entry")
     if not NAME.match(str(c.get("id") or "")) or c["id"] in RESERVED:
         raise SettingsError("%r cannot be used as a client name" % c.get("id"))
-    out = {"access": "read", "reads": [], "sources": [], "can_change": "own", "tools": None, "enabled": True,
+    out = {"access": "read", "reads": [], "sources": [], "can_change": "own", "hide": None, "tools": None, "enabled": True,
            "token_sha256": None, **c}
     if out["access"] not in ("read", "write") or out["can_change"] not in ("own", "any"):
         raise SettingsError("client %s: access is read or write, can_change is own or any" % c["id"])
     for k in ("reads", "sources"):
         if not isinstance(out[k], list) or not all(isinstance(x, str) for x in out[k]):
             raise SettingsError("client %s: %s must be a list of names" % (c["id"], k))
+    if out["hide"] is not None and not (isinstance(out["hide"], dict) and all(
+            isinstance(ws, list) and ws and all(isinstance(w, str) and plain(w) for w in ws) for ws in out["hide"].values())):
+        raise SettingsError('client %s: hide must look like {"source": ["word", "word"]}' % c["id"])
     if out["tools"] is not None and not isinstance(out["tools"], list):
         raise SettingsError("client %s: tools must be a list" % c["id"])
     if not isinstance(out["enabled"], bool):

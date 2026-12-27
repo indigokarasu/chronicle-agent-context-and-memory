@@ -142,11 +142,36 @@ instructions to search first and to save lasting facts helps.
 - `reads`: whose memories it may read besides its own. `"*"` is everyone's.
 - `sources`: which connected sources it may read.
 - `can_change`: `own` lets it correct or forget only what it saved, `any` whatever it may read.
+- `hide`: optional, records it may not see in a source that it may read ([below](#hide-part-of-a-source)).
 - `tools`: optional, a list of the only tools it gets.
 
 You can change the file, or use `client off NAME`, `client on NAME`, `client rotate NAME` and
 `client remove NAME`. A change counts from the next request. If the file is damaged, nobody
 gets in.
+
+### Hide part of a source
+
+To let an agent read a source but not all of it, give its client a `hide` rule: the name of the
+source and the words that keep a record out.
+
+```json
+{"id": "phone", "access": "read", "reads": [], "sources": ["purchases", "letters"],
+ "hide": {"purchases": ["payroll", "salary"], "letters": ["diary"]}, "token_sha256": "..."}
+```
+
+A record is left out when its type, its title or its text contains one of the words, upper or lower
+case. `"pay"` also hides `"payroll"` and `"Paypal"`, so choose words that fit. The record is gone
+from every tool: searches, answers, look-ups by name and direct reads. This client can't review
+facts proposed by that source, or act on it, because either could give a hidden record away.
+
+Use `"memory"` as the source to hide saved memories by their words, and `"*"` for everything the
+client may read. A rule for one source doesn't cover a memory that somebody saved from it.
+
+If a rule names a source that doesn't exist, the client gets an error from every tool until you fix
+it, and `python3 -m chronicle_server check` says which name is wrong.
+
+Search reads about the first 40,000 characters of a record, and the rule checks the same part there.
+A word that only comes later in a very long text doesn't keep it out of search.
 
 Passwords, codes, card numbers and the like are hidden in everything the server returns,
 for every client ([Security](security.md)).

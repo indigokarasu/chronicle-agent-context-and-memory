@@ -16,7 +16,7 @@ from engine.core import ChronicleCore
 from engine.mask import mask_all
 
 from . import __version__
-from .clients import Clients
+from .clients import Clients, hidden
 from .index import Index
 from .recall import Recall
 from .settings import Settings
@@ -26,6 +26,7 @@ from .tables import TableConnector
 log = logging.getLogger("chronicle.server")
 LOG_SIZE = 20_000_000
 MAX_ARG = 8000
+SAID = ("entity_id", "attribute", "value", "subject", "note_type", "body", "summary")     # what a saved memory says
 
 S = {"type": "string"}
 N = {"type": "integer", "minimum": 1, "maximum": 30}
@@ -118,9 +119,19 @@ class Memory:
         """The connected sources this client may read."""
         return [n for n in sorted(self.hub.items) if "*" in client["sources"] or n in client["sources"]]
 
-    def _may(self, client):
-        ok = set(self.sources_of(client))
+    def _may(self, client, change=False):
+        """Which sources a connector call may use. Reviews and actions leave out one with hidden records:
+        a proposal or an action's answer can speak of a record without naming it."""
+        ok = {n for n in self.sources_of(client) if not (change and hidden(client, n))}
         return lambda name: name in ok
+
+    def _misnamed(self, client) -> list:
+        """Sources that a hide rule names and that do not exist: such a rule would hide nothing."""
+        return sorted(set(client["hide"] or {}) - {"*", "memory"} - {s["name"] for s in self.settings.sources})
+
+    @staticmethod
+    def _hide(client):
+        return lambda source: hidden(client, source)
 
     @staticmethod
     def _readable(client):
@@ -172,6 +183,9 @@ class Memory:
 
     def _run(self, client, name, args) -> dict:
         self._notice_changes()
+        wrong = self._misnamed(client)
+        if wrong:
+            return {"error": "this client's hide rule names a source that does not exist: %s" % ", ".join(wrong)}
         spec = next((t for t in self._tools(client) if t[0] == name), None)
         if spec is None:
             known = {t[0] for t in TOOLS} | {"connector_read", "connector_review", "connector_act"}
@@ -212,11 +226,11 @@ class Memory:
                 sources, readable = [a["source"]], (lambda owner, acl: False)
             else:
                 return {"error": "no such source: %s (memory, %s)" % (a["source"], ", ".join(sources))}
-        r = self.recall.search(a["query"], min(30, _limit(a.get("limit"), 10)), sources, readable)
+        r = self.recall.search(a["query"], min(30, _limit(a.get("limit"), 10)), sources, readable, hide=self._hide(client))
         return {"memories": r.pop("results"), **r}
 
     def t_memory_answer(self, client, a):
-        r = self.recall.search(a["query"], 5, self.sources_of(client), self._readable(client))
+        r = self.recall.search(a["query"], 5, self.sources_of(client), self._readable(client), hide=self._hide(client))
         if not r["close_match"]:
             return {"found": False, "why": "nothing in the memory is close to this question",
                     **({"note": r["note"]} if "note" in r else {})}
@@ -226,9 +240,10 @@ class Memory:
         r = self._engine(client, "ask_about", {"entity": a["name"]})
         if "error" in r:
             return r
-        facts = [f for f in r.get("facts") or [] if f.get("belief_id")]
+        gone = hidden(client, "memory") or (lambda *texts: False)
+        facts = [f for f in r.get("facts") or [] if f.get("belief_id") and not gone(json.dumps(f, ensure_ascii=False))]
         have = {f["belief_id"] for f in facts}
-        more = self.recall.about(a["name"].strip(), 12, self.sources_of(client), self._readable(client))
+        more = self.recall.about(a["name"].strip(), 12, self.sources_of(client), self._readable(client), self._hide(client))
         cards = [x for x in more if x.get("card")]
         return {"about": a["name"],
                 "results": cards + facts + [x for x in more if not x.get("card") and x.get("belief_id") not in have]}
@@ -261,6 +276,9 @@ class Memory:
     def _refused(self, client, belief_id):
         found = self.core.store.find_belief(belief_id)
         if not found or not access.can_read(found[1].get("read_acl"), found[1].get("owner"), client["id"]):
+            return {"error": "no such memory"}
+        gone = hidden(client, "memory")
+        if gone and gone(*(found[1].get(k) for k in SAID)):
             return {"error": "no such memory"}
         if client["can_change"] != "any" and found[1].get("owner") != client["id"]:
             return {"error": "this client may only change memories it saved itself"}
@@ -300,10 +318,22 @@ class Memory:
         name, method = a.pop("connector", None), a.pop("method", "search")
         if not name:
             return {"connectors": self.hub.list(self._may(client))}
-        return self.hub.read(self._may(client), name, method, **a)
+        gone, limit = hidden(client, name), _limit(a.get("limit"), 20)
+        if gone and method == "search":
+            a["limit"] = 100                              # the hidden ones must not use up a short list
+        r = self.hub.read(self._may(client), name, method, **a)
+        if gone:
+            def drop(x):
+                return gone(x.get("id"), x.get("type"), x.get("title"), x.get("text"))
+            if r.get("record") and drop(r["record"]):
+                r = {"record": None, "why": "no record has that id"}
+            if "records" in r and isinstance(r["records"], list):
+                r["records"] = [x for x in r["records"] if not drop(x)][:limit if method == "search" else None]
+                r.update({"deleted": [x for x in r["deleted"] if not gone(x)]} if "deleted" in r else {})
+        return r
 
     def t_connector_review(self, client, a):
-        may = self._may(client)
+        may = self._may(client, change=True)
         if a.get("collect"):
             return self.hub.collect(may, a["collect"])
         if not a.get("proposal_id"):
@@ -315,7 +345,7 @@ class Memory:
 
     def t_connector_act(self, client, a):
         with self.write_lock:
-            r = self.hub.act(self._may(client), a["connector"], a["action"], a.get("args"))
+            r = self.hub.act(self._may(client, change=True), a["connector"], a["action"], a.get("args"))
         return {"result": r}
 
     # -- upkeep

@@ -154,6 +154,9 @@ def c_check(a):
             for s in c["sources"]:
                 if s != "*" and s not in mem.hub.items:
                     bad.append("client %s may read %s, which is not a source" % (c["id"], s))
+            for s in mem._misnamed(c):
+                bad.append("client %s: its hide rule names %s, which is not a source. It gets nothing until that is fixed"
+                           % (c["id"], s))
         for s in mem.settings.sources:
             h = mem.hub.items.get(s["name"])
             state = h.health() if h else {"ok": False, "detail": "it could not be loaded"}

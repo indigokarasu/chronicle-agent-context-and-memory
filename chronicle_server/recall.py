@@ -122,8 +122,27 @@ class Recall:
         except Exception as e:                           # the model is down: words still work
             return None, tag, "meaning search unavailable (%s): matched by words only" % type(e).__name__
 
-    def search(self, query, limit, sources, readable, *, exact=None) -> dict:
-        """-> {"results", "close_match"}; `exact` keeps only what contains that phrase"""
+    def _gone(self, c, sources, hide) -> set:
+        """the rows a client's hide rules leave out: every passage of a record that holds one of the words"""
+        out = set()
+        for source in sources:
+            rule = hide(source) if hide else None
+            if rule is None:
+                continue
+            rows, texts, at = [], [], None
+            for n, rid, typ, title, body in c.execute(
+                    "SELECT n, rid, type, title, body FROM docs WHERE source=? ORDER BY rid, n", (source,)):
+                if rid != at:
+                    out.update(rows if rows and rule(*texts) else ())
+                    rows, texts, at = [], [rid, typ, title, ""], rid
+                rows.append(n)
+                texts[3] += " " + (body or "")
+            out.update(rows if rows and rule(*texts) else ())
+        return out
+
+    def search(self, query, limit, sources, readable, *, exact=None, hide=None) -> dict:
+        """-> {"results", "close_match"}; `exact` keeps only what contains that phrase, `hide(source)` gives
+        the rule for what must be left out"""
         words = terms(query)
         q, tag, note = self._query_vector(query)
         rows, m = self._memories(tag)
@@ -135,10 +154,10 @@ class Recall:
                 have = {w: {r[0] for r in c.execute("SELECT rowid FROM words WHERE words MATCH ?", (phrase(w),))}
                         for w in words if phrase(w)}
                 weight = self._weights(words, have, hold, total)
-                found = self._records(c, ix, q, have, weight, sources, exact)
+                found = self._records(c, ix, q, have, weight, sources, exact, self._gone(c, sources, hide))
         else:
             weight = self._weights(words, {}, hold, total)
-        found += self._saved(rows, m, q, hold, weight, words, readable, exact)
+        found += self._saved(rows, m, q, hold, weight, words, readable, exact, hide("memory") if hide else None)
         found.sort(key=lambda r: -r["score"])
         out = self._mix(found, limit)
         close = any(r["close"] for r in found[:5])
@@ -171,7 +190,7 @@ class Recall:
         except (TypeError, ValueError):
             return self.k["recent"] / 2
 
-    def _records(self, c, ix, q, have, weight, sources, exact) -> list:
+    def _records(self, c, ix, q, have, weight, sources, exact, gone=frozenset()) -> list:
         k, m = self.k, ix["m"]
         allowed = {ix["code"][s] for s in sources if s in ix["code"]}
         if not allowed:
@@ -186,20 +205,22 @@ class Recall:
         cand = set()
         if exact:
             cand = {r[0] for r in c.execute("SELECT rowid FROM words WHERE words MATCH ? LIMIT 20000", (exact,))
-                    if ix["src"].get(r[0]) in allowed}
+                    if ix["src"].get(r[0]) in allowed and r[0] not in gone}
             if len(cand) > 600:
                 cand = set(sorted(cand, key=lambda n: (-(cos(n) or 0), -n))[:600])
         else:
             if sims is not None:
                 for s in allowed:
                     idx = np.nonzero(ix["codes"] == s)[0]
+                    if gone and len(idx):
+                        idx = idx[~np.isin(ix["ids"][idx], list(gone))]
                     if len(idx):
                         top = min(k["per_source"], len(idx))
                         cand.update(int(ix["ids"][i]) for i in idx[np.argpartition(-sims[idx], top - 1)[:top]])
             share = {}
             for w in weight:
                 for n in have.get(w, ()):
-                    if ix["src"].get(n) in allowed:
+                    if ix["src"].get(n) in allowed and n not in gone:
                         share[n] = share.get(n, 0.0) + weight[w]
             # the best few of every source, so one large source cannot crowd out the rest
             per = {}
@@ -235,7 +256,7 @@ class Recall:
                 res.append(r)
         return res[:120]
 
-    def _saved(self, rows, m, q, hold, weight, words, readable, exact) -> list:
+    def _saved(self, rows, m, q, hold, weight, words, readable, exact, gone=None) -> list:
         k = self.k
         sims = m @ q if m is not None and q is not None and m.shape[1] == len(q) else None
         total = sum(weight.values()) or 1.0
@@ -245,7 +266,8 @@ class Recall:
             key = (r["owner"], r["acl"])
             if key not in may:
                 may[key] = readable(*key)
-            if not may[key] or (needle and needle not in " ".join(re.findall(r"\w+", r["hay"].lower()))):
+            if not may[key] or (needle and needle not in " ".join(re.findall(r"\w+", r["hay"].lower()))) \
+                    or (gone and gone(r["kind"], r["about"], r["attribute"], r["text"])):
                 continue
             cov = sum(weight[w] for w in weight if i in hold[w]) / total
             cos = float(sims[i]) if sims is not None and sims[i] else None
@@ -282,24 +304,31 @@ class Recall:
 
     # -- one name
 
-    def about(self, name, limit, sources, readable) -> list:
+    def about(self, name, limit, sources, readable, hide=None) -> list:
         """cards with that name first (the sources marked `cards`), then what mentions it"""
         exact, cards = phrase(name), []
         if not exact:
             return []
         if self.index.exists():
             with self.index.reader() as c:
+                gone = self._gone(c, [s for s in self.cards if s in sources], hide)
                 for source in self.cards:
                     if source not in sources:
                         continue
-                    for rid, typ, day, title, body, link in c.execute(
-                            "SELECT d.rid, d.type, d.day, d.title, d.body, d.link FROM words w JOIN docs d ON d.n=w.rowid "
+                    found = 0
+                    for n, rid, typ, day, title, body, link in c.execute(
+                            "SELECT d.n, d.rid, d.type, d.day, d.title, d.body, d.link FROM words w JOIN docs d ON d.n=w.rowid "
                             "WHERE words MATCH ? AND d.source=? AND coalesce(d.passage, 0)=0 "
-                            "ORDER BY length(d.title), d.day DESC LIMIT 4", ("title : " + exact, source)):
+                            "ORDER BY length(d.title), d.day DESC", ("title : " + exact, source)):
+                        if n in gone:
+                            continue
+                        if found == 4:
+                            break
+                        found += 1
                         cards.append({"source": source, "type": typ, "card": True, "title": title, "when": day,
                                       "text": window(body, [], self.k["text_chars"]), "id": rid, "link": link})
         have = {(x["source"], x["id"]) for x in cards}
-        rest = [r for r in self.search(name, limit, sources, readable, exact=exact)["results"]
+        rest = [r for r in self.search(name, limit, sources, readable, exact=exact, hide=hide)["results"]
                 if (r["source"], r.get("id")) not in have]
         return [{k: v for k, v in x.items() if v not in (None, "")} for x in cards] + rest
 
