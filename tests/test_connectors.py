@@ -269,7 +269,11 @@ class TestConformance(Base):
             def _record(self, r):
                 return {**demo.Demo._record(r), "mood": "good"}
 
-        for cls, words in ((Forgetful, "did not return the record"), (Endless, "never ends"),
+        class Timeless(demo.Demo):
+            def health(self):
+                return {"ok": True, "records": 5}
+
+        for cls, words in ((Timeless, "gives no as_of"), (Forgetful, "did not return the record"), (Endless, "never ends"),
                            (Restless, "again after nothing changed"), (Greedy, "more than the limit"),
                            (Vague, "does not exist"), (Writer, "changed one of its files"), (Chatty, "unknown fields mood")):
             with self.subTest(cls.__name__):

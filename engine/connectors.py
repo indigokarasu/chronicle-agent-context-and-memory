@@ -14,16 +14,17 @@ Chronicle works without it. Interface version 1:
     health()                   {ok, detail, as_of, records}
     get(id)                    one record, or None
     search(query, limit, type) records that match, best first
-    changes(since, limit)      {records, deleted, next, more, full}      optional
+    changes(since, limit)      {records, deleted, next, more, full, partial}   optional
     propose(since, limit)      {facts, next, more}                       optional
     act(action, args)          a change in the outside service           optional
 
-    record = {id, type, title, text, when, updated, link, source_ref}
+    record = {id, type, title, text, when, updated, link, source_ref, group}
     fact   = {subject, attribute, value, record_id, confidence, quote, valid_from, valid_until}
 
 `changes` with `full: true` lists everything there is, for a store that cannot say what
 changed; the caller works out the difference. Otherwise `next`, passed back as `since`
-after the last page, returns only what changed after that page.
+after the last page, returns only what changed after that page. `partial: true` says that
+something could not be read this time: what is missing from the list is then not gone.
 
 What this module adds around a connector, whoever calls it:
 
@@ -66,7 +67,7 @@ MAX_LIMIT = 500
 MAX_TEXT = 200_000
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}.*)?$")
-_RECORD_TEXT = {"title": 500, "text": MAX_TEXT, "source_ref": 500}
+_RECORD_TEXT = {"title": 500, "text": MAX_TEXT, "source_ref": 500, "group": 300}
 _FACT_TEXT = {"subject": 200, "attribute": 80, "value": 2000, "quote": 500}
 
 
@@ -258,7 +259,7 @@ class Hosted:
         return {"records": self._records(r["records"], "changes"),
                 "deleted": [str(x) for x in r.get("deleted") or []],
                 "next": nxt if isinstance(nxt, str) else None, "more": bool(r.get("more")),
-                "full": bool(r.get("full"))}
+                "full": bool(r.get("full")), "partial": bool(r.get("partial"))}
 
     def propose(self, since=None, limit=100) -> dict:
         self._check("propose")

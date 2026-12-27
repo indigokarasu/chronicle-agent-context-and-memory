@@ -8,7 +8,7 @@ The standard way is a [connector](connectors.md): one small file in the skill's 
 |---|---|---|:---:|
 | Weave | `scripts/weave_connector.py` | `db`: the path of `weave.sqlite` | |
 | Sands | `scripts/sands_connector.py` | `events`: a file of calendar events, or `google`: a sign-in file | ✓ |
-| Bower | `scripts/bower_connector.py` | `db`: the path of `drive.db`; `content`: the path of `drive_content.db` | ✓ |
+| Bower | `scripts/bower_connector.py` | nothing where Bower keeps its files in the usual place; else `db`: the path of `drive.db` | |
 | Styx | `scripts/styx_connector.py` | `transactions` and `merchants`: the paths of `transactions.db` and `styx.db` | |
 | Taste | `scripts/taste_connector.py` | `data`: the skill's data folder | |
 

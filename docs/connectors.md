@@ -42,16 +42,24 @@ A **record** has these fields and no others. Only `id` and `type` are required, 
 ```python
 {"id": "42", "type": "letter", "title": "Boiler service",
  "text": "Fakeville Heating comes on 12 March", "when": "2026-01-10",
- "updated": "2026-01-11", "link": "https://example.com/42", "source_ref": "inbox"}
+ "updated": "2026-01-11", "link": "https://example.com/42", "source_ref": "inbox", "group": "boiler"}
 ```
 
 `when` is the date the record is about, `updated` when it last changed. Both start
-`YYYY-MM-DD`. `source_ref` says where your store got it.
+`YYYY-MM-DD`. `source_ref` says where your store got it. Records with the same `group`, such as
+the mails of one conversation or the dates of one weekly class, count as one search result.
+
+**`health`** gives `as_of`: the date of the newest thing your store holds, such as the last
+change to a record. It must come from the data, not from the clock or the date of the file. A
+feed that stopped months ago still lists its old records without an error, and `as_of` is how
+anyone can tell.
 
 **`changes`** returns `{"records": [...], "deleted": ["7"], "next": "...", "more": false}`.
 `next` is any text you choose. It comes back as `since` for the next page while `more` is
 true, and after the last page it marks where to go on another day. If your store cannot tell
-what changed, list everything and add `"full": true`; Chronicle works out the difference.
+what changed, list everything and add `"full": true`; Chronicle works out the difference, and
+drops the records that are no longer listed. If part of your store could not be read this time,
+add `"partial": true`, and nothing is dropped.
 Without `changes`, a store can be searched directly but is not part of `memory_search`.
 
 **`propose`** returns `{"facts": [...], "next": "...", "more": false}`. Each fact names the
@@ -73,6 +81,14 @@ record it came from:
   sees them.
 - **Failures.** If a method fails, the caller learns its name and the kind of error, not the
   data or the path. The details go to the log.
+
+## Two rules for your side
+
+- **What must never be read stays out at the source.** If your store has folders, calendars or
+  labels someone may want kept from their agents, take a list of them in `options`, and leave
+  those records out of every method, `get` included.
+- **Keep sign-ins away from the data.** Take the path of a sign-in file in `options`. Never
+  return anything from it, and never read a table that holds keys or tokens.
 
 Methods can be called from several threads at once, so open a database connection per call.
 

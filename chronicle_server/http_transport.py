@@ -86,7 +86,13 @@ class Handler(BaseHTTPRequestHandler):
         clients.refresh()
         client = clients.by_token(self.headers.get("Authorization"))
         if client is None:
-            return self._send(401, {"error": "a valid bearer token is required"},
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                msg = None
+            # a JSON-RPC answer, so that a client that waits for one is told at once
+            return self._send(401, {**error(-32001, "a valid bearer token is required, and this client must be switched on"),
+                                    "id": msg.get("id") if isinstance(msg, dict) else None},
                               [("WWW-Authenticate", 'Bearer realm="chronicle"')])
         try:
             msg = json.loads(raw)

@@ -75,6 +75,8 @@ def check(make, options=None, name="connector_under_test") -> list:
         if m not in supports and callable(getattr(impl, m, None)):
             bad.append("it has a method %s that supports does not list" % m)
     health = h.health()
+    if health["ok"] and not health.get("as_of"):
+        bad.append("health() gives no as_of: the date of the newest thing it holds, so a feed that stopped can be seen")
     if not health["ok"]:
         return bad + ["health() is not ok on this data: %s" % health.get("detail", "no detail")]
 
@@ -87,7 +89,7 @@ def check(make, options=None, name="connector_under_test") -> list:
             try:
                 json.dumps(r)
                 clean_record(r, name, types)
-                extra = sorted(set(r) - {"id", "type", "title", "text", "when", "updated", "link", "source_ref"})
+                extra = sorted(set(r) - {"id", "type", "title", "text", "when", "updated", "link", "source_ref", "group"})
                 if extra:
                     bad.append("%s: record %s has unknown fields %s" % (where, r["id"], ", ".join(extra)))
                 if not r.get("title") and not r.get("text"):

@@ -271,6 +271,18 @@ class TestSearch(Base):
         self.assertEqual(vectors(c, m.index, e), {"embedded": 8, "waiting": 0})
         self.assertEqual(self.run_as(m, "desk", "memory_search", query="crockery", source="letters")["memories"][0]["title"], "Re: Pottery fair")
 
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_another_model_under_the_old_name_is_noticed(self):
+        m = self.memory(meaning=True)
+        e = m.core.embedder
+        c = m.index.writer()
+        self.addCleanup(c.close)
+        self.assertEqual(vectors(c, m.index, e)["embedded"], 0)
+        e.embed = lambda text: [0.0, 1.0, 0.0, 0.0, 0.0]
+        with self.assertLogs("chronicle.server", "WARNING"):
+            self.assertEqual(vectors(c, m.index, e), {"embedded": 8, "waiting": 0})
+        self.assertEqual(vectors(c, m.index, e)["embedded"], 0)
+
 
 class TestRefresh(Base):
     def edit(self, sql, *args):
@@ -304,6 +316,41 @@ class TestRefresh(Base):
         os.rename(self.letters, str(self.letters) + ".away")
         self.assertIn("letters was left as it was", m.refresh()["problems"][0])
         self.assertTrue(self.run_as(m, "desk", "memory_search", query="Fakeville Heating")["memories"])
+
+    def test_a_source_read_in_part_loses_nothing(self):
+        m = self.memory()
+        rows, people = demo.ROWS, m.hub.items["people"]
+        real = people.impl.changes
+
+        def broken(since=None, limit=100):
+            r = real(None, limit)
+            return {**r, "records": r["records"][:2], "full": True, "partial": True, "next": None, "more": False}
+        people.impl.changes = broken
+        n = m.refresh()["sources"]["people"]
+        self.assertEqual((n["gone"], n["records"], n["note"]), (0, len(rows), "read in part: nothing was taken out"))
+        people.impl.changes = lambda since=None, limit=100: {**broken(since, limit), "partial": False}
+        self.assertEqual(m.refresh()["sources"]["people"]["gone"], len(rows) - 2)
+
+    def test_a_source_that_went_quiet_is_named(self):
+        m = self.memory()
+        self.assertEqual(self.run_as(m, "desk", "memory_status")["newest"], {"letters": "2026-02-03", "people": "2026-02-03"})
+        self.assertEqual(self.run_as(m, "phone", "memory_status")["newest"], {"letters": "2026-02-03"})
+        self.config["sources"][0]["stale_days"] = 1
+        self.write(self.config)
+        rep = Memory(Settings.load(self.home))
+        self.addCleanup(rep.close)
+        self.edit("DELETE FROM letters WHERE id<3")
+        self.assertEqual(rep.refresh()["problems"], ["letters has nothing newer than 2026-01-11"])
+
+    def test_records_of_one_group_count_once(self):
+        rows = [{**r, "group": "bees"} for r in demo.ROWS[:3]]
+        m = self.memory(refresh=False)
+        impl = m.hub.items["people"].impl
+        impl._record = lambda r: {**demo.Demo._record(r), **({"group": r["group"]} if "group" in r else {})}
+        impl._rows = lambda: rows
+        m.refresh()
+        got = self.run_as(m, "desk", "memory_search", query="Pat Robin Kim bees library potter", source="people")["memories"]
+        self.assertEqual(len(got), 1)
 
     def test_one_at_a_time(self):
         m = self.memory()
@@ -473,6 +520,8 @@ class TestProtocol(Base):
                            (403, {"Host": "evil.example"}), (403, {"Origin": "https://evil.example"}), (404, {"path": "/other"}),
                            (411, {"Content_Length": None}), (413, {"Content_Length": "99999999"}), (400, {"body": b"{nope"})):
             self.assertEqual(self.http(**{"body": ping, **kw})[0], status, kw)
+        refused = self.http(body=ping, Authorization=None)[1]
+        self.assertEqual((refused["id"], refused["error"]["code"]), (1, -32001))
         self.assertEqual(self.http("GET", "/health", Host="evil.example")[0], 404)
         self.assertEqual(self.http("GET", "/mcp")[0], 405)
         open_to = {"allowed_hosts": ["memory.example.com"], "allowed_origins": ["https://app.example.com"]}

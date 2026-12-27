@@ -19,7 +19,8 @@ class Demo:
                 "actions": [{"name": "rename", "description": "Rename a record.", "args": {"id": "which", "to": "new name"}}]}
 
     def health(self):
-        return {"ok": True, "records": len(self._rows())}
+        rows = self._rows()
+        return {"ok": True, "records": len(rows), "as_of": max(r["at"] for r in rows)}
 
     @staticmethod
     def _record(r):

@@ -184,6 +184,8 @@ Both kinds take:
 - `cards`: `memory_about` shows a record with that very name first.
 - `one_per_title`: records with the same title count as one result, as for replies to a mail.
 - `demote`: a pattern for records that should rank lower, such as newsletters.
+- `stale_days`: a refresh reports the source when its newest record is older than this. A feed
+  that quietly stopped shows no other error.
 - `min_keep`: how much smaller a source may get before a refresh refuses it (0.9 means at
   least 90% of its records must still be there).
 
@@ -213,9 +215,10 @@ are the ones in [Configuration](configuration.md):
 ```
 
 `close` in a result says whether it really matches. The number behind it, `close_meaning`,
-was set with nomic-embed-text; another model may need another one. To see whether a change
-helps, write your own questions with known answers, one per line, and measure before and
-after:
+and the other numbers of the ranking are settings, under `recall` in `config.json`. **They
+were tuned on one person's 54 questions about their own records, with nomic-embed-text.**
+Your records and another model may need other numbers. Write your own questions with known
+answers, one per line, and measure before and after a change:
 
 ```
 {"query": "when is the boiler serviced", "expect": "March"}

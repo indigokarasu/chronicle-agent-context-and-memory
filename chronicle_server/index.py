@@ -114,7 +114,8 @@ class Index:
         c.execute("DELETE FROM docs WHERE source=? AND rid=?", (source, rid))
         title, text = record.get("title") or "", record.get("text") or ""
         pieces = split(text, PIECE, PIECES) or [""]
-        grp = "%s|%s" % (source, "t|" + norm(title) if one_per_title and norm(title) else "r|" + rid)
+        own = "g|" + record["group"] if record.get("group") else "r|" + rid
+        grp = "%s|%s" % (source, "t|" + norm(title) if one_per_title and norm(title) else own)
         d = str(record.get("when") or record.get("updated") or "")[:10]
         c.executemany(
             "INSERT INTO docs(source,rid,passage,type,day,title,body,grp,link,ref,hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

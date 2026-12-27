@@ -3774,15 +3774,24 @@ class MemoryStore:
 
     # -- logs: retrieval / misses (§18.7, §22) ----------------------------
 
+    def _log(self, sql: str, params: tuple):
+        """One line of search bookkeeping. A search is a read, so on a connection
+        that cannot write (`query_only`, `mode=ro`) the line is skipped and the
+        search goes on; every other failure still raises."""
+        try:
+            with self.transaction() as conn:
+                conn.execute(sql, params)
+        except sqlite3.OperationalError as e:
+            if "readonly" not in str(e):
+                raise
+
     def log_retrieval(self, query: str, domain: str, top_score: float):
-        with self.transaction() as conn:
-            conn.execute("INSERT INTO retrieval_log(query,domain,top_score,created_at) VALUES(?,?,?,?)",
-                         (query, domain, top_score, now_iso()))
+        self._log("INSERT INTO retrieval_log(query,domain,top_score,created_at) VALUES(?,?,?,?)",
+                  (query, domain, top_score, now_iso()))
 
     def log_miss(self, query: str, domain: str, top_score: float):
-        with self.transaction() as conn:
-            conn.execute("INSERT INTO search_misses(query,domain,top_score,resolved,created_at) "
-                         "VALUES(?,?,?,0,?)", (query, domain, top_score, now_iso()))
+        self._log("INSERT INTO search_misses(query,domain,top_score,resolved,created_at) "
+                  "VALUES(?,?,?,0,?)", (query, domain, top_score, now_iso()))
 
     def get_unresolved_misses(self, limit: int = 50) -> list[dict]:
         return [dict(r) for r in self._conn().execute(

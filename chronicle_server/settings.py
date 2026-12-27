@@ -29,8 +29,10 @@ DEFAULTS = {
     "log": {"calls": True, "arguments": True, "writes": False},
 }
 
-# The ranking's numbers, tuned with nomic-embed-text vectors. A model whose cosines run
-# higher or lower needs its own close_meaning: `score` shows whether a change helps.
+# The ranking's numbers. They were tuned on one person's 54 questions about their own
+# records, with nomic-embed-text vectors, so take them as a start: write questions of your
+# own and let `score` show whether a change helps. A model whose cosines run higher or
+# lower needs its own close_meaning.
 RECALL = {
     "words": 0.20, "title": 0.06, "recent": 0.10, "demote": 0.04,
     "close_meaning": 0.74, "close_words": 0.55, "close_floor": 0.55, "close_words_only": 0.75,
@@ -39,7 +41,7 @@ RECALL = {
     "skip": r"^\s*(\[(?:system|important|continuing)\b|\{\s*\"|<untrusted)",
 }
 
-SHARED = {"name", "cards", "demote", "min_keep", "one_per_title"}
+SHARED = {"name", "cards", "demote", "min_keep", "one_per_title", "stale_days"}
 CONNECTOR = SHARED | {"connector", "options", "propose", "actions"}
 TABLE = SHARED | {"path", "table", "type", "id_column", "title_column", "columns", "date_column",
                   "created_column", "link_column", "text", "exclude"}
@@ -122,12 +124,15 @@ class Settings:
             raise SettingsError("%s must be an object" % where)
         if not NAME.match(str(s.get("name") or "")) or s["name"] in RESERVED:
             raise SettingsError("%s: %r cannot be used as a name" % (where, s.get("name")))
+        d = s.get("stale_days", 0)
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or d < 0:
+            raise SettingsError("%s: stale_days is a number of days, or 0 for never" % where)
         is_connector = "connector" in s
         _unknown(s, CONNECTOR if is_connector else TABLE, where)
         for k in ("connector",) if is_connector else ("path", "table", "id_column", "columns"):
             if not s.get(k):
                 raise SettingsError("%s needs %s" % (where, k))
-        out = {"cards": False, "demote": None, "min_keep": 0.9, "one_per_title": False, **s}
+        out = {"cards": False, "demote": None, "min_keep": 0.9, "one_per_title": False, "stale_days": 0, **s}
         if is_connector:
             out = {"options": {}, "propose": False, "actions": [], **out}
             out["connector"] = str(self.path(s["connector"]))

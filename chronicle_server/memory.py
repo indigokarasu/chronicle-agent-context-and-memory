@@ -81,10 +81,6 @@ class Memory:
         self.pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="tool")
         self.ro_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="readonly",
                                           initializer=self._readonly_thread)
-        store = self.core.store
-        for name in ("log_retrieval", "log_miss"):      # search bookkeeping is a write: skipped for read clients
-            real = getattr(store, name)
-            setattr(store, name, lambda *a, _r=real, **k: None if getattr(store._local, "readonly", False) else _r(*a, **k))
 
     def _readonly_thread(self):
         """Read clients run on threads whose database connection cannot write, whatever the code does."""
@@ -92,7 +88,7 @@ class Memory:
         c = sqlite3.connect(Path(store.db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
         c.execute("PRAGMA query_only=1")
         c.row_factory = sqlite3.Row
-        store._local.conn, store._local.readonly = c, True
+        store._local.conn = c
 
     # -- who may read what
 
@@ -296,6 +292,7 @@ class Memory:
         return {"store": self.settings.data["title"], "client": client["id"], "access": client["access"],
                 "may_read": {"memories_of": sorted({client["id"], *client["reads"]}), "sources": self.sources_of(client)},
                 "refreshed": {n: state["refreshed:" + n] for n in self.sources_of(client) if "refreshed:" + n in state},
+                "newest": {n: state["as_of:" + n] for n in self.sources_of(client) if "as_of:" + n in state},
                 "meaning_search": "ok" if e.get("mode") == "local_model" else e.get("mode"), "version": __version__}
 
     def t_connector_read(self, client, a):
