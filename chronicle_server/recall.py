@@ -27,6 +27,7 @@ STOP = set("a an and any are as at be been but by can could did do does doing fo
            "there these they this those to us was we were what when where which who whom whose why will with would you "
            "your about most recent ever s t please know name called".split())
 CONFIRMED = ("user_direct", "user_directive", "agent_tool_remember", "correction", "connector")
+ON_PURPOSE = ("agent_tool_remember", "correction")     # saved with a tool: never taken for machine output
 SAVED = (("facts", "fact", "entity_id, attribute, value", "valid_from"),
          ("notes", "note", "subject, note_type, body", "valid_from"),
          ("episodes", "episode", "'', '', summary", "occurred_at"))
@@ -90,7 +91,7 @@ class Recall:
                                "json_extract(provenance, '$.source_type'), created_at FROM %s "
                                "WHERE status IN ('active', 'draft')" % (cols, when, table)):
                 text = r[3] or ""
-                if text.strip() and not self.skip.search(text):
+                if text.strip() and (r[8] in ON_PURPOSE or not self.skip.search(text)):
                     rows.append({"belief_id": r[0], "about": r[1] or "", "attribute": r[2] or "", "text": text,
                                  "owner": r[4], "acl": r[5], "status": r[6], "day": (r[7] or "")[:10],
                                  "origin": r[8] or "", "saved": (r[9] or "")[:10], "kind": kind})
@@ -302,6 +303,19 @@ class Recall:
             n[r["source"]] = n.get(r["source"], 0) + 1
             (first if n[r["source"]] <= cap else rest).append(r)
         return (first[:limit] + rest[:max(0, limit - len(first))])[:limit]
+
+    # -- everything
+
+    def listed(self, readable, gone=None) -> list:
+        """every saved memory this reader may see, the newest first"""
+        rows, _m = self._memories(meaning_tag(self.embedder))
+        rows = [r for r in rows if readable(r["owner"], r["acl"])
+                and not (gone and gone(r["kind"], r["about"], r["attribute"], r["text"]))]
+        return [{"type": "unconfirmed " + r["kind"] if r["status"] == "draft" else r["kind"],
+                 **({"about": r["about"]} if r["about"] not in ("general", "") else {}),
+                 **({"attribute": r["attribute"]} if r["attribute"] and r["kind"] == "fact" else {}),
+                 "text": window(r["text"], [], self.k["text_chars"]), "saved": r["saved"], "belief_id": r["belief_id"], "saved_by": r["owner"]}
+                for r in sorted(rows, key=lambda r: (r["saved"], r["belief_id"]), reverse=True)]
 
     # -- one name
 

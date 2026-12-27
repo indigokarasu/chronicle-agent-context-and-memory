@@ -1,0 +1,40 @@
+{
+  "name": "chronicle",
+  "displayName": "Chronicle Memory",
+  "version": "0.0.0",
+  "description": "Long-term memory that stays on your computer. Ask Claude to remember something, find it again in a later session, correct it, or forget it. Other agents can use the same memory.",
+  "author": {
+    "name": "Indigo Karasu",
+    "url": "https://github.com/indigokarasu"
+  },
+  "homepage": "https://github.com/indigokarasu/chronicle-agent-context-and-memory",
+  "repository": "https://github.com/indigokarasu/chronicle-agent-context-and-memory",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "local-first",
+    "mcp",
+    "sqlite"
+  ],
+  "documentationUrl": "https://github.com/indigokarasu/chronicle-agent-context-and-memory/blob/main/docs/server.md",
+  "supportUrl": "https://github.com/indigokarasu/chronicle-agent-context-and-memory/issues",
+  "privacyPolicyUrl": "https://github.com/indigokarasu/chronicle-agent-context-and-memory/blob/main/docs/privacy.md",
+  "network": {
+    "hosts": []
+  },
+  "mcpServers": {
+    "memory": {
+      "command": "python3",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/chronicle_server/__main__.py",
+        "serve",
+        "--stdio",
+        "--client",
+        "claude",
+        "--setup",
+        "--save-when-asked",
+        "--no-log"
+      ]
+    }
+  }
+}

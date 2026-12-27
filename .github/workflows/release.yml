@@ -90,3 +90,33 @@ jobs:
             --verify-tag \
             --generate-notes \
             --title "Chronicle ${version}"
+      - name: Update the Claude plugin branch
+        shell: bash
+        run: |
+          # The branch holds the plugin and nothing else. Anthropic's plugin directory follows it.
+          # A re-run of an old tag must not take it back to an older version.
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          python3 scripts/build_claude_plugin.py dist/claude
+          if git fetch -q origin claude-plugin; then
+            git worktree add -q -B claude-plugin dist/branch FETCH_HEAD
+            have=$(python3 -c "import json; print(json.load(open('dist/branch/.claude-plugin/plugin.json'))['version'])")
+            if [[ "$(printf '%s\n%s\n' "$have" "$version" | sort -V | tail -1)" != "$version" ]]; then
+              echo "The branch has $have already"
+              exit 0
+            fi
+            git -C dist/branch rm -rqf .
+          else
+            git worktree add -q --detach dist/branch
+            git -C dist/branch checkout -q --orphan claude-plugin
+            git -C dist/branch rm -rqf .
+          fi
+          cp -R dist/claude/. dist/branch/
+          cd dist/branch
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed"
+            exit 0
+          fi
+          git -c user.name="Indigo Karasu" -c user.email="mx.indigo.karasu@gmail.com" commit -qm "Chronicle ${version} as a Claude plugin"
+          git push -q origin HEAD:refs/heads/claude-plugin

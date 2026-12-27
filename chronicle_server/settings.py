@@ -178,7 +178,7 @@ class Settings:
 def write_private(path: Path, text: str) -> None:
     """Replace a file in one step, readable by its owner only."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(path.name + ".new")
+    tmp = path.with_name("%s.%d.new" % (path.name, os.getpid()))        # another process may be writing it too
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)

@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import ROOT, __version__
@@ -43,6 +44,45 @@ def c_init(a):
     write_private(f, json.dumps(data, indent=1) + "\n")
     cl.save(a.home / "clients.json", {})
     print("Created %s. Next: add a client with `client add NAME --write`." % f)
+
+
+def set_up(home: Path, name: str) -> None:
+    """For an agent that starts the server itself: make what is missing, and leave what is there as it is.
+
+    A new folder begins with the quietest settings: search goes by words, so nothing is sent
+    anywhere, and the call log leaves the arguments out. A new client may save, and reads its
+    own memories only: whoever owns the folder decides what else it sees."""
+    f, who, turn = home / "config.json", home / "clients.json", home / "setup.lock"
+    if f.exists() and name in cl.read(who):
+        return
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for _ in range(400):                        # several agents can start for the first time at the same moment
+        try:
+            turn.mkdir()
+            break
+        except FileExistsError:
+            try:
+                if time.time() - turn.stat().st_mtime > 5:       # one that a stopped start left behind
+                    turn.rmdir()
+            except OSError:
+                pass
+            time.sleep(0.05)
+    else:
+        raise SettingsError("%s stays locked; delete %s" % (home, turn))
+    try:
+        if not f.exists():
+            data = {k: DEFAULTS[k] for k in ("title", "listen", "sources", "refresh_minutes")}
+            data.update(engine={"embeddings": {"model": "hashing"}}, log={"arguments": False})
+            write_private(f, json.dumps(data, indent=1) + "\n")
+        known = cl.read(who)
+        if name not in known:
+            known[name] = {"id": name, "access": "write", "reads": [], "sources": [], "can_change": "own", "enabled": True}
+            cl.save(who, known)
+    finally:
+        try:
+            turn.rmdir()
+        except OSError:
+            pass
 
 
 def c_client(a):
@@ -85,7 +125,14 @@ def open_memory(a):
 
 def c_serve(a):
     from .protocol import Protocol
+    if a.setup:
+        if not a.stdio or not a.client:
+            raise SettingsError("--setup goes with --stdio --client NAME")
+        set_up(a.home, a.client)
     mem = open_memory(a)
+    if a.no_log:
+        mem.settings.data["log"].update(calls=False, writes=False)
+    mem.save_when_asked = a.save_when_asked
     try:
         if a.stdio:
             from .stdio_transport import serve
@@ -272,6 +319,10 @@ def parser() -> argparse.ArgumentParser:
     p = add("serve", c_serve, "run the server over HTTP, or over stdio for one client")
     p.add_argument("--stdio", action="store_true")
     p.add_argument("--client", help="with --stdio: which client this is")
+    p.add_argument("--setup", action="store_true", help="with --stdio: first create the folder and this client if they are "
+                   "missing. The client may save, and reads its own memories only")
+    p.add_argument("--save-when-asked", action="store_true", help="tell the agent to save only what the person asks it to keep")
+    p.add_argument("--no-log", action="store_true", help="write no call log, whatever config.json says")
     p.add_argument("--port", type=int, help="instead of listen.port")
     p = add("refresh", c_refresh, "bring the search index in line with the connected sources now")
     p.add_argument("--source", help="only this one")

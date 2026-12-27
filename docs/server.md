@@ -12,12 +12,45 @@ It needs Python 3.9 or newer and nothing else. Two things make search better if 
 them: `numpy` (`python3 -m pip install numpy`) and a local embedding model
 ([below](#search-by-meaning)). Without them, search goes by words.
 
-## Set it up
-
-Get the code:
+## Get the code
 
 ```bash
 git clone https://github.com/indigokarasu/chronicle-agent-context-and-memory.git ~/chronicle-server
+```
+
+## The short way: one entry, nothing to set up
+
+If the agent runs on the same computer and can start the server itself, this entry in its MCP
+settings is all it needs. Put the full path of your copy in place of `/path/to`, and a name for the
+agent in place of `my-agent`:
+
+```json
+{"mcpServers": {"chronicle": {
+  "command": "python3",
+  "args": ["/path/to/chronicle-server/chronicle_server/__main__.py",
+           "serve", "--stdio", "--client", "my-agent", "--setup"]
+}}}
+```
+
+`--setup` makes the server's folder and adds the agent the first time. After that it changes nothing.
+The agent can save, and reads only its own memories until you
+[let it read more](#who-may-see-what). Search goes by words, so nothing is sent anywhere, and the
+call log leaves out what was asked. Both are settings in `config.json`.
+
+Two more options suit an agent that should be careful: `--save-when-asked` tells it to save only what
+you ask it to keep, and to correct a memory only when you say it changed, and `--no-log` writes no call log at all.
+
+An agent that you remove with `client remove` is added again the next time it starts with `--setup`.
+To keep it out, use `client off`.
+
+The Claude plugin is this same entry with a short skill and a listing page around it. It is made from
+the files in this repository (`packaging/claude/`, `scripts/build_claude_plugin.py`).
+
+## Set it up yourself
+
+This is the way for more than one agent, a server that keeps running, or other data to search.
+
+```bash
 cd ~/chronicle-server
 ```
 
@@ -117,11 +150,15 @@ that handles the sign-in and adds the `Authorization` header.
 | `memory_search` | One ranked list over saved memories and connected sources | |
 | `memory_answer` | The few passages most likely to answer one question, or `found: false` | |
 | `memory_about` | What is known about one person, place or thing | |
+| `memory_list` | Every saved memory it may read, newest first | |
 | `memory_remember`, `memory_correct`, `memory_forget` | Save, fix, take back | ✓ |
 | `memory_status` | What this client may read, and how fresh it is | |
 | `connector_read` | Read one connected source directly | |
 | `connector_review` | Accept or reject facts a source proposes | ✓ |
 | `connector_act` | Change something in a connected service; there only if you turn on an action | ✓ |
+
+Every tool also has a readable title, and says whether it only reads and whether it can remove
+something, so that an agent can ask you first.
 
 Under Hermes, the plugin records conversations by itself. Other agents have no such hook:
 they save only what they choose to save with `memory_remember`. Telling the agent in its
@@ -268,7 +305,7 @@ sqlite3 ~/.chronicle/chronicle.db ".backup '/path/to/backup.db'"
 ```
 
 `index/` can be deleted; `refresh` builds it again. `logs/calls.jsonl` lists every call with
-its arguments, secrets hidden. Set `"log": {"arguments": false}` to leave the arguments out,
+its arguments, secrets hidden (without them in a folder that `--setup` made). Set `"log": {"arguments": false}` to leave the arguments out,
 or `"calls": false` for no log.
 
 To give other agents the memory your Hermes already has, on the same computer, set `db` in

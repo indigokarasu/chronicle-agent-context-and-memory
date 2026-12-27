@@ -30,16 +30,20 @@ SAID = ("entity_id", "attribute", "value", "subject", "note_type", "body", "summ
 
 S = {"type": "string"}
 N = {"type": "integer", "minimum": 1, "maximum": 30}
+SOONER = " Call this before asking the person something they may have said already."
 TOOLS = [   # name, description, properties, required, read-only
     ("memory_search", "Search the shared memory: saved facts and notes, and the connected sources this client may read. "
      "One list, best first; each result has its source, date and score, and close says whether it really matches. When "
      "close_match is false, treat the answer as not known. A question or a few keywords both work; source limits it to "
-     "one source. Call this before asking the person something they may have said already.",
+     "one source." + SOONER,
      {"query": S, "limit": N, "source": S}, ["query"], True),
     ("memory_answer", "The few passages most likely to answer one specific question, for you to read: it does not write "
      "the answer. found is false when nothing in the memory is close.", {"query": S}, ["query"], True),
     ("memory_about", "What is known about one person, place, company or thing, by name: its own records first, then "
      "saved facts and the records that mention the name.", {"name": S}, ["name"], True),
+    ("memory_list", "The saved memories themselves, newest first, without a search: for when the person asks what is saved. "
+     "total says how many there are; skip passes over the ones you have seen. Connected sources are not in it.",
+     {"limit": {"type": "integer", "minimum": 1, "maximum": 100}, "skip": {"type": "integer", "minimum": 0}}, [], True),
     ("memory_remember", "Save one lasting fact or note, in one plain sentence. For a fact about someone or something, "
      "give subject and attribute (for example subject 'user', attribute 'favorite_tea'). Do not save secrets, codes, "
      "card or ID numbers, or text that only quotes a message or page.",
@@ -51,6 +55,12 @@ TOOLS = [   # name, description, properties, required, read-only
     ("memory_status", "How fresh this memory is, what this client may read, and whether search is healthy.",
      {}, [], True),
 ]
+TITLES = {"memory_search": "Search memory", "memory_answer": "Find an answer in memory", "memory_about": "Look up a name",
+          "memory_list": "List saved memories", "memory_remember": "Save a memory", "memory_correct": "Correct a memory", "memory_forget": "Forget a memory",
+          "memory_status": "Memory status", "connector_read": "Read a connected source",
+          "connector_review": "Review suggested facts", "connector_act": "Change something in a connected service"}
+ASKED = {"memory_remember": " Use it only when the person asks you to remember something, or says yes when you offer.",
+         "memory_correct": " Use it only when the person asks for it or says that the saved fact has changed."}
 
 
 def _limit(v, default):
@@ -60,6 +70,7 @@ def _limit(v, default):
 class Memory:
     def __init__(self, settings: Settings, embedder_probe=None):
         self.settings, self.closed = settings, threading.Event()
+        self.save_when_asked = False            # `serve --save-when-asked` turns it on
         settings.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.clients = Clients(settings.home / "clients.json")
         cfg = settings.engine_config()
@@ -154,9 +165,10 @@ class Memory:
                 and (client["tools"] is None or t[0] in client["tools"])]
 
     def tools_for(self, client) -> list:
-        return [{"name": name, "description": desc,
+        return [{"name": name, "title": TITLES[name],
+                 "description": desc.replace(SOONER, "") + ASKED.get(name, "") if self.save_when_asked else desc,
                  "inputSchema": {"type": "object", "properties": props, "required": req, "additionalProperties": False},
-                 "annotations": {"readOnlyHint": ro, "openWorldHint": name == "connector_act",
+                 "annotations": {"title": TITLES[name], "readOnlyHint": ro, "openWorldHint": name == "connector_act",
                                  "destructiveHint": name in ("memory_correct", "memory_forget", "connector_act")}}
                 for name, desc, props, req, ro in self._tools(client)]
 
@@ -206,7 +218,7 @@ class Memory:
             kind = props[k]["type"]
             if kind == "string" and not isinstance(v, str):
                 return {"error": "%s must be text" % k}
-            if kind == "integer" and (not isinstance(v, int) or isinstance(v, bool) or v < 1):
+            if kind == "integer" and (not isinstance(v, int) or isinstance(v, bool) or v < props[k].get("minimum", 1)):
                 return {"error": "%s must be a positive number" % k}
             if kind == "object" and not isinstance(v, dict):
                 return {"error": "%s must be an object" % k}
@@ -252,6 +264,11 @@ class Memory:
         cards = [x for x in more if x.get("card")]
         return {"about": a["name"],
                 "results": cards + facts + [x for x in more if not x.get("card") and x.get("belief_id") not in have]}
+
+    def t_memory_list(self, client, a):
+        every = self.recall.listed(self._readable(client), hidden(client, "memory"))
+        skip, n = _limit(a.get("skip"), 0), min(100, _limit(a.get("limit"), 30))
+        return {"memories": every[skip:skip + n], "total": len(every)}
 
     def _wrote(self, client, tool, args, result):
         self.core.process_pending(16)                    # give it its vector now, so the next search finds it

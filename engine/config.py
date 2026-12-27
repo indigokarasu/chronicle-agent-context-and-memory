@@ -362,9 +362,9 @@ DEFAULTS: dict[str, Any] = {
         # engine/credentials.py, including why the pointer goes INSIDE the
         # sentinel rather than standing where the value stood.
         #
-        # ON. Pat asked for the pointer to be there rather than a dead end,
-        # 2026-09-19. What that means in practice, because the marker is a
-        # STORED string and nothing migrates: beliefs folded from now on carry
+        # ON since 2026-09-19: a pointer is of more use than a dead end.
+        # What that means in practice, because the marker is a STORED string
+        # and nothing migrates: beliefs folded from now on carry
         # the pointer, and the ones already in the store keep whatever they
         # were masked with. A store with two shapes in it is the expected
         # state, not a bug.
