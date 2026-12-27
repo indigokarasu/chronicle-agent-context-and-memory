@@ -118,5 +118,5 @@ jobs:
             echo "Nothing changed"
             exit 0
           fi
-          git -c user.name="Indigo Karasu" -c user.email="mx.indigo.karasu@gmail.com" commit -qm "Chronicle ${version} as a Claude plugin"
+          git -c user.name="Indigo Karasu" -c user.email="265148029+indigokarasu@users.noreply.github.com" commit -qm "Chronicle ${version} as a Claude plugin"
           git push -q origin HEAD:refs/heads/claude-plugin
