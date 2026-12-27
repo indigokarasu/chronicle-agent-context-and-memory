@@ -34,7 +34,8 @@ interface version 1.
  "supports": ["describe", "health", "get", "search", "changes"]}
 ```
 
-If it supports `act`, it also lists `actions`: `[{"name", "description", "args"}]`.
+If it supports `act`, it also lists `actions`, one entry for each:
+`[{"name": "send", "description": "Send a letter.", "args": {"id": "which letter"}}]`.
 
 A **record** has these fields and no others. Only `id` and `type` are required, plus a
 `title` or a `text`:
@@ -100,7 +101,8 @@ Make a small store with made-up data, then:
 python3 scripts/check_connector.py /path/to/my_connector.py --options '{"db": "/path/to/made-up.db"}'
 ```
 
-It lists every problem, or says that the connector conforms. From a test, in any repository:
+It lists every problem, or says that the connector conforms. If yours has no `changes`, add
+`--query "pottery"` with words that find a few of its records. From a test, in any repository:
 
 ```python
 import sys
@@ -130,5 +132,9 @@ memory:
         # propose: true          # it may suggest facts for review
         # actions: [send]        # it may do this one thing
 ```
+
+To keep it to some of your agents, add
+`read_acl: '{"mode": "owner_only", "allow": ["desk"]}'` with their names. Nobody else can read it
+then, also not the agent the session was started for.
 
 A connector runs as part of Chronicle, with the same rights. List only files you trust.

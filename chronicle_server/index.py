@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -68,14 +69,15 @@ class Index:
 
     def loaded(self, c, tag=None) -> dict:
         """What ranking needs of every row: its number, source, and vector of the current model."""
-        gen = (c.execute("SELECT v FROM state WHERE k='generation'").fetchone() or ("0",))[0]
+        s = dict(c.execute("SELECT k, v FROM state WHERE k IN ('generation', 'made')"))
+        key = (s.get("made"), s.get("generation", "0"), tag)     # an index built anew counts from 1 again
         with self.lock:
-            if self.cached and self.cached["key"] == (gen, tag):
+            if self.cached and self.cached["key"] == key:
                 return self.cached
             names = [r[0] for r in c.execute("SELECT DISTINCT source FROM docs ORDER BY source")]
             code = {s: i for i, s in enumerate(names)}
             rows = c.execute("SELECT n, source FROM docs ORDER BY n").fetchall()
-            out = {"key": (gen, tag), "code": code, "rows": len(rows), "m": None,
+            out = {"key": key, "code": code, "rows": len(rows), "m": None,
                    "src": {n: code[s] for n, s in rows}}
             if np is not None and tag and rows:
                 have = c.execute("SELECT length(vec) l, count(*) k FROM docs WHERE model=? AND vec IS NOT NULL "
@@ -97,6 +99,8 @@ class Index:
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         c = sqlite3.connect(self.path, timeout=60)
         c.executescript(SCHEMA)
+        c.execute("INSERT OR IGNORE INTO state VALUES('made', ?)", (uuid.uuid4().hex,))
+        c.commit()
         c.execute("PRAGMA synchronous=NORMAL")
         return c
 

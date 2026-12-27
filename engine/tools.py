@@ -108,9 +108,19 @@ class Tools:
             return json.dumps({"error": str(e)})
 
     def _may(self, principal):
-        """May this principal use a connector: its read_acl, decided as for a local database."""
+        """May this principal use a connector, by its read_acl.
+
+        A connector comes from the config and belongs to no agent. So "owner_only" means the agents its
+        `allow` names and nobody else, also not the agent this session was started for."""
         hub, retrieval = self.core.connectors, self.core.retrieval
-        return lambda name: access.can_read(hub.items[name].read_acl, retrieval.active_principal, principal)
+
+        def may(name):
+            acl = hub.items[name].read_acl
+            rule = access.parse_acl(acl)
+            if rule["mode"] != "user_agents":
+                return principal in rule["allow"] and principal not in rule["deny"]
+            return access.can_read(acl, retrieval.active_principal, principal)
+        return may
 
     def _t_connector_read(self, principal, a):
         hub, a = self.core.connectors, dict(a)

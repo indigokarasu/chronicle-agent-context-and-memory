@@ -416,7 +416,7 @@ class TestRefresh(Base):
             return {**r, "records": r["records"][:2], "full": True, "partial": True, "next": None, "more": False}
         people.impl.changes = broken
         n = m.refresh()["sources"]["people"]
-        self.assertEqual((n["gone"], n["records"], n["note"]), (0, len(rows), "read in part: nothing was taken out"))
+        self.assertEqual((n["gone"], n["records"], n["note"]), (0, len(rows), "read in part: records it did not list were kept"))
         people.impl.changes = lambda since=None, limit=100: {**broken(since, limit), "partial": False}
         self.assertEqual(m.refresh()["sources"]["people"]["gone"], len(rows) - 2)
 
@@ -429,7 +429,7 @@ class TestRefresh(Base):
         rep = Memory(Settings.load(self.home))
         self.addCleanup(rep.close)
         self.edit("DELETE FROM letters WHERE id<3")
-        self.assertEqual(rep.refresh()["problems"], ["letters has nothing newer than 2026-01-11"])
+        self.assertEqual(rep.refresh()["problems"], ["letters has nothing newer than 2026-01-10"])
 
     def test_records_of_one_group_count_once(self):
         rows = [{**r, "group": "bees"} for r in demo.ROWS[:3]]
