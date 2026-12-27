@@ -570,6 +570,14 @@ DEFAULTS: dict[str, Any] = {
         #                         key_column: msg_id, join_column: msg_id,
         #                         text_column: text}}}
         "local_dbs": [],
+        # Connectors: one file per store, all with the same methods
+        # (engine/connectors.py, docs/connectors.md), e.g.
+        #   [{name: contacts, path: /abs/weave_connector.py, options: {...}}]
+        # Loading one runs that file, so only list files you trust. Optional per
+        # entry: `propose: true` lets it queue facts for review, `actions: [name]`
+        # turns on single actions that change something outside, `read_acl` as
+        # for local_dbs. All three are off or default otherwise.
+        "connectors": [],
         # Defaults for a local_dbs entry's `passages` block. `size` is the
         # longest passage in characters (a paragraph-, line-, sentence-, then
         # word-aligned cut); `max_per_record` caps the vectors one record can

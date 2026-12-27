@@ -1,0 +1,276 @@
+# Use Chronicle from any agent
+
+Chronicle started as a Hermes plugin. The memory server runs the same engine on its own and
+offers it to any agent that speaks MCP, the protocol most agents use for tools: Claude Code
+and Claude Desktop, Hermes, Muse, or one you wrote. It runs on your own computer or on a
+server, and several agents can share one memory, each with its own limits.
+
+If you only use Hermes, you do not need this page: install the plugin as the
+[README](../README.md) says.
+
+It needs Python 3.9 or newer and nothing else. Two things make search better if you have
+them: `numpy` (`python3 -m pip install numpy`) and a local embedding model
+([below](#search-by-meaning)). Without them, search goes by words.
+
+## Set it up
+
+Get the code:
+
+```bash
+git clone https://github.com/indigokarasu/chronicle-agent-context-and-memory.git ~/chronicle-server
+cd ~/chronicle-server
+```
+
+Create the server's folder. It is `~/.chronicle` unless you set `CHRONICLE_SERVER_HOME` or
+pass `--home`, and everything the server keeps is inside it:
+
+```bash
+python3 -m chronicle_server init
+```
+
+Add each agent as a client. This one may save memories and read everyone's:
+
+```bash
+python3 -m chronicle_server client add claude --write --reads "*" --sources "*"
+```
+
+It prints a token once. Keep it if the agent will connect over HTTP; an agent that starts
+the server itself does not need it.
+
+Then pick the way that fits.
+
+### On one computer, one agent: let the agent start it
+
+This prints the command that adds it to Claude Code. Run what it prints:
+
+```bash
+python3 -m chronicle_server connect claude --stdio --format claude
+```
+
+For Hermes, use `--format hermes` and put the text it prints into `config.yaml`. For any
+other agent, leave `--format` out: you get the JSON that most of them accept.
+
+### On one computer, several agents: keep it running
+
+Start the server. It listens on `http://127.0.0.1:8790/mcp`, which only this computer can
+reach:
+
+```bash
+python3 -m chronicle_server serve
+```
+
+Print what to give an agent, and put the token where it says `YOUR_TOKEN`:
+
+```bash
+python3 -m chronicle_server connect claude --format claude
+```
+
+To have it start by itself, write a service file. On Linux:
+
+```bash
+mkdir -p ~/.config/systemd/user
+python3 -m chronicle_server service --format systemd > ~/.config/systemd/user/chronicle-server.service
+systemctl --user enable --now chronicle-server
+```
+
+On a Mac:
+
+```bash
+mkdir -p ~/.chronicle/logs
+python3 -m chronicle_server service --format launchd > ~/Library/LaunchAgents/chronicle.memory-server.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/chronicle.memory-server.plist
+```
+
+### On a server, for agents elsewhere
+
+Set it up on the server as above and keep it running. It speaks plain HTTP and should stay
+on `127.0.0.1`. Put something in front of it that adds HTTPS: a web server such as Caddy, a
+tunnel, or a private network such as Tailscale.
+
+With Caddy, this is the whole entry (`memory.example.com` stands for your own name):
+
+```
+memory.example.com {
+    reverse_proxy 127.0.0.1:8790
+}
+```
+
+Tell the server the name, in `config.json`:
+
+```json
+"listen": {"host": "127.0.0.1", "port": 8790, "allowed_hosts": ["memory.example.com"]}
+```
+
+Restart it, then print the settings for the agent:
+
+```bash
+python3 -m chronicle_server connect claude --format claude --url https://memory.example.com/mcp
+```
+
+A client that can only sign in through OAuth cannot use a token. It needs a gateway in front
+that handles the sign-in and adds the `Authorization` header.
+
+## What an agent can do
+
+| Tool | What it does | Needs `write` |
+|---|---|:---:|
+| `memory_search` | One ranked list over saved memories and connected sources | |
+| `memory_answer` | The few passages most likely to answer one question, or `found: false` | |
+| `memory_about` | What is known about one person, place or thing | |
+| `memory_remember`, `memory_correct`, `memory_forget` | Save, fix, take back | ✓ |
+| `memory_status` | What this client may read, and how fresh it is | |
+| `connector_read` | Read one connected source directly | |
+| `connector_review` | Accept or reject facts a source proposes | ✓ |
+| `connector_act` | Change something in a connected service; there only if you turn on an action | ✓ |
+
+Under Hermes, the plugin records conversations by itself. Other agents have no such hook:
+they save only what they choose to save with `memory_remember`. Telling the agent in its
+instructions to search first and to save lasting facts helps.
+
+## Who may see what
+
+`clients.json` decides, and nothing else does. What is not listed there is not readable.
+
+```json
+{"clients": [
+ {"id": "claude", "access": "write", "reads": ["*"], "sources": ["*"], "can_change": "own", "token_sha256": "..."},
+ {"id": "phone", "access": "read", "reads": ["claude"], "sources": ["letters"], "token_sha256": "..."}
+]}
+```
+
+- `access`: a `read` client cannot write. Its database connection cannot either.
+- `reads`: whose memories it may read besides its own. `"*"` is everyone's.
+- `sources`: which connected sources it may read.
+- `can_change`: `own` lets it correct or forget only what it saved, `any` whatever it may read.
+- `hide`: optional, records it may not see in a source that it may read ([below](#hide-part-of-a-source)).
+- `tools`: optional, a list of the only tools it gets.
+
+You can change the file, or use `client off NAME`, `client on NAME`, `client rotate NAME` and
+`client remove NAME`. A change counts from the next request. If the file is damaged, nobody
+gets in.
+
+### Hide part of a source
+
+To let an agent read a source but not all of it, give its client a `hide` rule: the name of the
+source and the words that keep a record out.
+
+```json
+{"id": "phone", "access": "read", "reads": [], "sources": ["purchases", "letters"],
+ "hide": {"purchases": ["payroll", "salary"], "letters": ["diary"]}, "token_sha256": "..."}
+```
+
+A record is left out when its type, its title or its text contains one of the words, upper or lower
+case. `"pay"` also hides `"payroll"` and `"Paypal"`, so choose words that fit. The record is gone
+from every tool: searches, answers, look-ups by name and direct reads. This client can't review
+facts proposed by that source, or act on it, because either could give a hidden record away.
+
+Use `"memory"` as the source to hide saved memories by their words, and `"*"` for everything the
+client may read. A rule for one source doesn't cover a memory that somebody saved from it.
+
+If a rule names a source that doesn't exist, the client gets an error from every tool until you fix
+it, and `python3 -m chronicle_server check` says which name is wrong.
+
+Search reads about the first 40,000 characters of a record, and the rule checks the same part there.
+A word that only comes later in a very long text doesn't keep it out of search.
+
+Passwords, codes, card numbers and the like are hidden in everything the server returns,
+for every client ([Security](security.md)).
+
+## Connect other data
+
+A source is a database or service you already have. The server reads it, indexes it for
+search and never changes it. There are two kinds.
+
+**A connector** is a small file that comes with the data's own project. Weave, Sands, Bower,
+Styx and Taste each have one ([Skills](skills.md)):
+
+```json
+"sources": [
+ {"name": "people", "connector": "/path/to/weave/scripts/weave_connector.py",
+  "options": {"db": "/path/to/weave.sqlite"}, "cards": true}
+]
+```
+
+**A table** of any SQLite database works without a connector:
+
+```json
+"sources": [
+ {"name": "letters", "path": "/path/to/letters.db", "table": "letters", "id_column": "id",
+  "title_column": "subject", "columns": ["sender", "note"], "date_column": "sent"}
+]
+```
+
+For a table you can also set `created_column`, `link_column`, `type`, `text` (one long text
+column, or `{path, table, key_column, join_column, text_column}` when the text is in another
+database) and `exclude` (`[{"column": "folder", "contains": "private"}]` leaves rows out).
+
+Both kinds take:
+
+- `cards`: `memory_about` shows a record with that very name first.
+- `one_per_title`: records with the same title count as one result, as for replies to a mail.
+- `demote`: a pattern for records that should rank lower, such as newsletters.
+- `stale_days`: a refresh reports the source when its newest record is older than this. A feed
+  that quietly stopped shows no other error.
+- `min_keep`: how much smaller a source may get before a refresh refuses it (0.9 means at
+  least 90% of its records must still be there).
+
+A connector also takes `propose: true`, so it can suggest facts for review, and
+`actions: ["name"]`, which turns on single actions that change something. Both are off
+unless you set them. A connector runs as part of the server, so use only files you trust.
+
+Read the sources in now, and again any time:
+
+```bash
+python3 -m chronicle_server refresh
+```
+
+A running server does this by itself every hour (`refresh_minutes`, 0 for never). Only
+changed records are read again. A source that fails is left as it was.
+
+## Search by meaning
+
+With an embedding model, search finds "crockery" when the note says "bowls". Run one that
+answers the OpenAI embeddings API on this computer or your own network, for example
+[Ollama](https://ollama.com) with `ollama pull nomic-embed-text`. The server looks for it on
+the usual local ports. To name it, set `engine.embeddings` in `config.json`; those settings
+are the ones in [Configuration](configuration.md):
+
+```json
+"engine": {"embeddings": {"model": "nomic-embed-text", "base_url": "http://127.0.0.1:11434/v1"}}
+```
+
+`close` in a result says whether it really matches. The number behind it, `close_meaning`,
+and the other numbers of the ranking are settings, under `recall` in `config.json`. **They
+were tuned on one person's 54 questions about their own records, with nomic-embed-text.**
+Your records and another model may need other numbers. Write your own questions with known
+answers, one per line, and measure before and after a change:
+
+```
+{"query": "when is the boiler serviced", "expect": "March"}
+{"query": "passport number", "unknown": true}
+```
+
+```bash
+python3 -m chronicle_server score questions.jsonl --client claude
+```
+
+## Check and look after it
+
+```bash
+python3 -m chronicle_server check
+```
+
+opens the store and every source and says what is wrong. The memories are in
+`chronicle.db`. To back them up while the server runs:
+
+```bash
+sqlite3 ~/.chronicle/chronicle.db ".backup '/path/to/backup.db'"
+```
+
+`index/` can be deleted; `refresh` builds it again. `logs/calls.jsonl` lists every call with
+its arguments, secrets hidden. Set `"log": {"arguments": false}` to leave the arguments out,
+or `"calls": false` for no log.
+
+To give other agents the memory your Hermes already has, on the same computer, set `db` in
+`config.json` to the full path of its `chronicle.db` and `maintenance` to `false`, because
+Hermes does the upkeep.
