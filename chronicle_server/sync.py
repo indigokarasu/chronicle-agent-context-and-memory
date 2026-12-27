@@ -13,7 +13,7 @@ from engine.connectors import ConnectorError, now
 from engine.embeddings import EmbeddingsUnavailable, embedder_model_tag, pack
 from engine.passages import split_passages
 
-from .index import digest, embed_text, np
+from .index import RECIPE, embed_text, np
 
 log = logging.getLogger("chronicle.server")
 PAGE = 500
@@ -68,20 +68,22 @@ def meaning_tag(embedder):
 def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
     """Changed records in, vanished ones out. Commits once, at the end."""
     name, t = hosted.name, time.time()
+    # a row's hash is how its record was cut and grouped, then the record's own fingerprint
+    cut = "%s/%d:" % (RECIPE, spec["one_per_title"])
     have = dict(c.execute("SELECT DISTINCT rid, hash FROM docs WHERE source=?", (name,)))
+    known = {rid: h[len(cut):] for rid, h in have.items() if h.startswith(cut)}
     key = "cursor:" + name
     since = (c.execute("SELECT v FROM state WHERE k=?", (key,)).fetchone() or (None,))[0] if have else None
     start, n, seen, full, partial = since, {"new": 0, "changed": 0, "gone": 0}, set(), False, False
     try:
         while True:
-            r = hosted.changes(since, PAGE)
+            r = hosted.changes(since, PAGE, known)
             full, partial = full or r["full"], partial or r["partial"]
+            seen.update(r["same"])
             for rec in r["records"]:
                 seen.add(rec["id"])
-                old = have.get(rec["id"])
-                if old != digest(rec, spec["one_per_title"]):
-                    index.put(c, rec, spec["one_per_title"], split_passages)
-                    n["changed" if old else "new"] += 1
+                index.put(c, rec, spec["one_per_title"], split_passages, cut + r["fingerprints"][rec["id"]])
+                n["changed" if rec["id"] in have else "new"] += 1
             gone = set(r["deleted"]) & set(have)
             if not r["more"]:
                 break

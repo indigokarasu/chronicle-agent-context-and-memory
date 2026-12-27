@@ -16,6 +16,7 @@ Stdlib only, no package-relative imports.
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 _KEYWORD = r"(?i:pass(?:word|code|phrase)|passwd|pwd)"
@@ -98,6 +99,10 @@ RULES = [
 # secret is dropped where the record is built (engine/connectors.py).
 IDS = {"id", "ref", "record_id", "belief_id", "proposal_id", "entity_id", "next"}
 _CARD = re.compile(r"(?<![\d.\-/=_A-Za-z])(?:\d[ \-]?){12,18}\d(?![\d\-/_A-Za-z])")
+
+
+# Changes with the rules: text hidden by older rules can be told from text hidden by these.
+VERSION = hashlib.sha256("\n".join(r.pattern for _k, r, _g in RULES).encode()).hexdigest()[:12]
 
 
 def _luhn(d):

@@ -54,6 +54,7 @@ from pathlib import Path
 from .access import DEFAULT_ACL, validate_subject_grounding
 from .config import INFERENCE_TRUST
 from .federation import CapabilityProvider
+from .mask import VERSION as MASK_VERSION
 from .mask import mask, mask_all
 from .substance import refusal
 
@@ -248,7 +249,9 @@ class Hosted:
         n = _limit(limit)
         return self._records(self._run("search", str(query), n, type or None), "search")[:n]
 
-    def changes(self, since=None, limit=100) -> dict:
+    def changes(self, since=None, limit=100, known=None) -> dict:
+        """One page. `known` maps ids to the fingerprint an earlier page gave: a record that is
+        still the same is then only named, under `same`, which spares checking its text again."""
         self._check("changes")
         r = self._run("changes", since or None, _limit(limit, 100))
         if not isinstance(r, dict) or not isinstance(r.get("records"), list):
@@ -256,7 +259,18 @@ class Hosted:
         nxt = r.get("next")
         if r.get("more") and (not isinstance(nxt, str) or nxt == since):
             raise ConnectorError("%s: changes() says there is more but does not say where" % self.name)
-        return {"records": self._records(r["records"], "changes"),
+        rows, prints, same = r["records"], {}, []
+        if known is not None:
+            rows = []
+            for x in r["records"]:
+                rid = str(x.get("id")) if isinstance(x, dict) else ""
+                prints[rid] = hashlib.sha256(json.dumps([MASK_VERSION, x], sort_keys=True, default=str).encode(
+                    "utf-8", "replace")).hexdigest()[:32]
+                if known.get(rid) == prints[rid]:
+                    same.append(rid)
+                else:
+                    rows.append(x)
+        return {"records": self._records(rows, "changes"), **({"same": same, "fingerprints": prints} if known is not None else {}),
                 "deleted": [str(x) for x in r.get("deleted") or []],
                 "next": nxt if isinstance(nxt, str) else None, "more": bool(r.get("more")),
                 "full": bool(r.get("full")), "partial": bool(r.get("partial"))}

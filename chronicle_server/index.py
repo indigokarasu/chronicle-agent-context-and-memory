@@ -7,8 +7,6 @@ searchable as soon as a record is in; its vector follows when the embedding mode
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 import sqlite3
 import threading
@@ -108,7 +106,7 @@ class Index:
         c.execute("INSERT INTO state VALUES('generation', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1")
 
     @staticmethod
-    def put(c, record: dict, one_per_title: bool, split) -> None:
+    def put(c, record: dict, one_per_title: bool, split, fingerprint: str) -> None:
         """Replace one record's rows. `split` cuts a long text into passages (engine/passages.py)."""
         source, rid = record["source"], record["id"]
         c.execute("DELETE FROM docs WHERE source=? AND rid=?", (source, rid))
@@ -120,11 +118,7 @@ class Index:
         c.executemany(
             "INSERT INTO docs(source,rid,passage,type,day,title,body,grp,link,ref,hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             [(source, rid, i if len(pieces) > 1 else None, record["type"], d, title, p, grp, record.get("link"),
-              record.get("source_ref"), digest(record, one_per_title)) for i, p in enumerate(pieces)])
-
-
-def digest(record: dict, one_per_title: bool) -> str:
-    return hashlib.sha256(json.dumps([RECIPE, one_per_title, record], sort_keys=True).encode("utf-8", "replace")).hexdigest()[:32]
+              record.get("source_ref"), fingerprint) for i, p in enumerate(pieces)])
 
 
 def embed_text(title, body) -> str:

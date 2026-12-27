@@ -15,7 +15,7 @@ import fixtures_connector as demo
 from _tmp_support import temp_home
 
 from engine.conformance import check
-from engine.connectors import ConnectorError, ConnectorHub, clean_fact, clean_record, load
+from engine.connectors import ConnectorError, ConnectorHub, Hosted, clean_fact, clean_record, load
 from engine.core import ChronicleCore
 
 HERE = Path(__file__).parent
@@ -61,6 +61,16 @@ class TestHub(Base):
                 self.assertEqual(r["source"], "demo")
             self.assertNotIn("4821", json.dumps(out))
             self.assertIn("«hidden: PIN or door code»", json.dumps(out, ensure_ascii=False))
+
+    def test_a_record_that_is_still_the_same_is_only_named(self):
+        h = Hosted("people", demo.connector({"data": self.data}))
+        first = h.changes(None, 100, {})
+        self.assertEqual((len(first["records"]), first["same"]), (5, []))
+        rows = [{**r, "text": "Moved to Exampleton"} if r["id"] == "p3" else r for r in demo.ROWS]
+        Path(self.data).write_text(json.dumps(rows), encoding="utf-8")
+        again = h.changes(None, 100, first["fingerprints"])
+        self.assertEqual(([r["id"] for r in again["records"]], sorted(again["same"])), (["p3"], ["p1", "p2", "t1", "t2"]))
+        self.assertNotIn("same", h.changes(None, 100))
 
     def test_a_connector_the_caller_may_not_read_does_not_exist(self):
         h = self.hub(propose=True, actions=["rename"])
