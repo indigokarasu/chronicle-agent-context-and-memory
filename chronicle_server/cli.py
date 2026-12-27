@@ -8,7 +8,6 @@ import os
 import signal
 import sys
 import threading
-import time
 from pathlib import Path
 
 from . import ROOT, __version__
@@ -35,14 +34,14 @@ def entry() -> list:
 
 def c_init(a):
     f = a.home / "config.json"
-    if f.exists():
-        raise SettingsError("%s exists already" % f)
     data = {k: DEFAULTS[k] for k in ("title", "listen", "engine", "sources", "refresh_minutes")}
     if a.embeddings:
         data = {**data, "engine": {"embeddings": {"model": "auto", "base_url": a.embeddings}}}
-    a.home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    write_private(f, json.dumps(data, indent=1) + "\n")
-    cl.save(a.home / "clients.json", {})
+    with cl.changing(a.home):
+        if f.exists():
+            raise SettingsError("%s exists already" % f)
+        write_private(f, json.dumps(data, indent=1) + "\n")
+        cl.save(a.home / "clients.json", {})
     print("Created %s. Next: add a client with `client add NAME --write`." % f)
 
 
@@ -52,24 +51,10 @@ def set_up(home: Path, name: str) -> None:
     A new folder begins with the quietest settings: search goes by words, so nothing is sent
     anywhere, and the call log leaves the arguments out. A new client may save, and reads its
     own memories only: whoever owns the folder decides what else it sees."""
-    f, who, turn = home / "config.json", home / "clients.json", home / "setup.lock"
+    f, who = home / "config.json", home / "clients.json"
     if f.exists() and name in cl.read(who):
         return
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for _ in range(400):                        # several agents can start for the first time at the same moment
-        try:
-            turn.mkdir()
-            break
-        except FileExistsError:
-            try:
-                if time.time() - turn.stat().st_mtime > 5:       # one that a stopped start left behind
-                    turn.rmdir()
-            except OSError:
-                pass
-            time.sleep(0.05)
-    else:
-        raise SettingsError("%s stays locked; delete %s" % (home, turn))
-    try:
+    with cl.changing(home):                     # several agents can start for the first time at the same moment
         if not f.exists():
             data = {k: DEFAULTS[k] for k in ("title", "listen", "sources", "refresh_minutes")}
             data.update(engine={"embeddings": {"model": "hashing"}}, log={"arguments": False})
@@ -78,38 +63,35 @@ def set_up(home: Path, name: str) -> None:
         if name not in known:
             known[name] = {"id": name, "access": "write", "reads": [], "sources": [], "can_change": "own", "enabled": True}
             cl.save(who, known)
-    finally:
-        try:
-            turn.rmdir()
-        except OSError:
-            pass
 
 
 def c_client(a):
     f = a.home / "clients.json"
-    known, token = cl.read(f), None
     if a.what == "list":
-        for c in known.values():
+        for c in cl.read(f).values():
             print("%-20s %-5s %-4s reads memories of: %s; sources: %s" % (
                 c["id"], c["access"], "on" if c["enabled"] else "OFF", ", ".join([c["id"], *c["reads"]]),
                 ", ".join(c["sources"]) or "none"))
         return
-    if a.what == "add":
-        if a.name in known:
-            raise SettingsError("%s exists already" % a.name)
-        token = cl.new_token()
-        known[a.name] = {"id": a.name, "token_sha256": cl.digest(token), "access": "write" if a.write else "read",
-                         "reads": names(a.reads), "sources": names(a.sources), "can_change": a.can_change, "enabled": True}
-    elif a.name not in known:
-        raise SettingsError("no client is named %s" % a.name)
-    elif a.what in ("on", "off"):
-        known[a.name]["enabled"] = a.what == "on"
-    elif a.what == "rotate":
-        token = cl.new_token()
-        known[a.name]["token_sha256"] = cl.digest(token)
-    elif a.what == "remove":
-        del known[a.name]
-    cl.save(f, known)
+    token = None
+    with cl.changing(a.home):
+        known = cl.read(f)
+        if a.what == "add":
+            if a.name in known:
+                raise SettingsError("%s exists already" % a.name)
+            token = cl.new_token()
+            known[a.name] = {"id": a.name, "token_sha256": cl.digest(token), "access": "write" if a.write else "read",
+                             "reads": names(a.reads), "sources": names(a.sources), "can_change": a.can_change, "enabled": True}
+        elif a.name not in known:
+            raise SettingsError("no client is named %s" % a.name)
+        elif a.what in ("on", "off"):
+            known[a.name]["enabled"] = a.what == "on"
+        elif a.what == "rotate":
+            token = cl.new_token()
+            known[a.name]["token_sha256"] = cl.digest(token)
+        elif a.what == "remove":
+            del known[a.name]
+        cl.save(f, known)
     say("%s: done. It counts from the next request." % a.name)
     if token:
         say("Its token, shown this once and stored nowhere (over stdio it needs none):")
@@ -129,7 +111,10 @@ def c_serve(a):
         if not a.stdio or not a.client:
             raise SettingsError("--setup goes with --stdio --client NAME")
         set_up(a.home, a.client)
-    mem = open_memory(a)
+        with cl.changing(a.home):               # the first one to open the memory also makes its file
+            mem = open_memory(a)
+    else:
+        mem = open_memory(a)
     if a.no_log:
         mem.settings.data["log"].update(calls=False, writes=False)
     mem.save_when_asked = a.save_when_asked

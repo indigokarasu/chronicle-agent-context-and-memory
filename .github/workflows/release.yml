@@ -98,25 +98,34 @@ jobs:
           set -euo pipefail
           version=${GITHUB_REF_NAME#v}
           python3 scripts/build_claude_plugin.py dist/claude
-          if git fetch -q origin claude-plugin; then
-            git worktree add -q -B claude-plugin dist/branch FETCH_HEAD
-            have=$(python3 -c "import json; print(json.load(open('dist/branch/.claude-plugin/plugin.json'))['version'])")
-            if [[ "$(printf '%s\n%s\n' "$have" "$version" | sort -V | tail -1)" != "$version" ]]; then
-              echo "The branch has $have already"
-              exit 0
+          # Two releases can get here together. The one that is refused looks again and starts over.
+          for try in 1 2 3 4; do
+            rm -rf dist/branch
+            git worktree prune
+            if git fetch -q origin claude-plugin; then
+              git worktree add -q --detach dist/branch FETCH_HEAD
+              have=$(python3 -c "import json; print(json.load(open('dist/branch/.claude-plugin/plugin.json'))['version'])")
+              if [[ "$(printf '%s\n%s\n' "$have" "$version" | sort -V | tail -1)" != "$version" ]]; then
+                echo "The branch has $have already"
+                exit 0
+              fi
+            else
+              git worktree add -q --detach dist/branch
+              git -C dist/branch checkout -q --orphan "plugin-$try"
             fi
             git -C dist/branch rm -rqf .
-          else
-            git worktree add -q --detach dist/branch
-            git -C dist/branch checkout -q --orphan claude-plugin
-            git -C dist/branch rm -rqf .
-          fi
-          cp -R dist/claude/. dist/branch/
-          cd dist/branch
-          git add -A
-          if git diff --cached --quiet; then
-            echo "Nothing changed"
-            exit 0
-          fi
-          git -c user.name="Indigo Karasu" -c user.email="265148029+indigokarasu@users.noreply.github.com" commit -qm "Chronicle ${version} as a Claude plugin"
-          git push -q origin HEAD:refs/heads/claude-plugin
+            cp -R dist/claude/. dist/branch/
+            git -C dist/branch add -A
+            if git -C dist/branch diff --cached --quiet; then
+              echo "Nothing changed"
+              exit 0
+            fi
+            git -C dist/branch -c user.name="Indigo Karasu" -c user.email="265148029+indigokarasu@users.noreply.github.com" \
+              commit -qm "Chronicle ${version} as a Claude plugin"
+            if git -C dist/branch push -q origin HEAD:refs/heads/claude-plugin; then
+              exit 0
+            fi
+            sleep $((try * 5))
+          done
+          echo "The branch claude-plugin could not be updated; run this job again"
+          exit 1

@@ -19,7 +19,7 @@ Chronicle can now be installed as a Claude plugin, and any agent can start the m
 **Fixed**
 
 - A memory that began with `[Important]`, `[System ...]` or `{"` was saved but never found again, because search took it for machine output. That rule no longer applies to memories saved with a tool.
-- Two agents that started for the first time at the same moment could stop each other while writing the settings.
+- Two programs that changed the list of agents at the same moment could stop each other, or one could undo the other's change. They now take turns.
 
 ## 5.13.1
 

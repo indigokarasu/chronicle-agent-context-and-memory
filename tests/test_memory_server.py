@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -155,6 +156,17 @@ class TestLimits(Base):
             self.run_as(m, "phone", "memory_remember", content=text)
         self.assertEqual(self.run_as(m, "phone", "memory_list")["total"], 2)
         self.assertEqual(len(self.run_as(m, "phone", "memory_search", query="garage")["memories"]), 2)
+        note = self.run_as(m, "phone", "memory_remember", content="the shed opens at nine")["belief_id"]
+        self.run_as(m, "phone", "memory_correct", belief_id=note, new_value="[Important] the shed opens at ten")
+        self.assertEqual(self.run_as(m, "phone", "memory_list")["total"], 3)
+        self.assertIn("at ten", json.dumps(self.run_as(m, "phone", "memory_search", query="shed")))
+
+    def test_the_newest_comes_first_within_a_day(self):
+        m = self.memory()
+        for text in ("pears", "plums", "apples", "figs"):
+            self.run_as(m, "phone", "memory_remember", content="We are out of " + text)
+            time.sleep(0.02)
+        self.assertEqual([x["text"].split()[-1] for x in self.run_as(m, "phone", "memory_list", limit=3)["memories"]], ["figs", "apples", "plums"])
 
     def test_a_read_client_cannot_write_by_any_route(self):
         m = self.memory()
@@ -747,11 +759,32 @@ class TestCommandLine(unittest.TestCase):
             self.assertEqual(p.returncode, 0, err)
             self.assertIn("Testley%d keeps bees" % i, out.splitlines()[3], err)
         self.assertEqual(set(clients.read(self.home / "clients.json")), {"agent0", "agent1", "agent2"})
-        (self.home / "setup.lock").mkdir()                                   # a start that was stopped halfway
-        os.utime(self.home / "setup.lock", (1, 1))
+        self.assertEqual([f.name for f in self.home.iterdir() if f.name.endswith(".new")], [])
+
+    def test_a_change_of_the_clients_waits_for_the_one_before_it(self):
+        self.start("desk")
+        cmd = [sys.executable, str(ROOT / "chronicle_server")]
+        with clients.changing(self.home):                       # one program is slow, and has read the list already
+            known = clients.read(self.home / "clients.json")
+            others = [subprocess.Popen(cmd + more, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+                      for more in (["serve", "--stdio", "--setup", "--client", "phone"], ["client", "add", "laptop"])]
+            time.sleep(1.5)
+            self.assertEqual([p.poll() for p in others], [None, None])
+            known["tablet"] = {**known["desk"], "id": "tablet"}
+            clients.save(self.home / "clients.json", known)
+        for p in others:
+            self.assertEqual(p.wait(timeout=60), 0, p.communicate()[1])
+            p.communicate()
+        self.assertEqual(set(clients.read(self.home / "clients.json")), {"desk", "phone", "laptop", "tablet"})
+        # one that is stopped halfway leaves nothing behind that others wait for
+        hold = "import sys, time; sys.path.insert(0, %r); from pathlib import Path; from chronicle_server import clients\n" \
+               "with clients.changing(Path(%r)):\n    print('in', flush=True); time.sleep(60)" % (str(ROOT), str(self.home))
+        p = subprocess.Popen([sys.executable, "-c", hold], stdout=subprocess.PIPE, env=self.env)
+        self.assertEqual(p.stdout.readline().strip(), b"in")
+        p.kill()
+        p.communicate()
         self.start("late")
         self.assertIn("late", clients.read(self.home / "clients.json"))
-        self.assertEqual([f.name for f in self.home.iterdir() if f.name.endswith((".new", ".lock"))], [])
 
     def test_saving_only_when_asked_and_without_a_log(self):
         usual, careful = self.start("desk"), self.start("desk", "--save-when-asked", "--no-log")

@@ -82,7 +82,7 @@ class TestClaudePlugin(unittest.TestCase):
         again = talk(("memory_search", {"query": "Lisbon launch"}))
         self.assertIn("14 May", again[1]["content"][0]["text"])
         kept = sorted(p.name for p in (user / ".chronicle").iterdir())
-        self.assertEqual([k for k in kept if not k.startswith("chronicle.db")], ["clients.json", "config.json"])      # and no log
+        self.assertEqual([k for k in kept if not k.startswith("chronicle.db")], ["clients.json", "clients.lock", "config.json"])      # and no log
         self.assertFalse((project / "__pycache__").exists())
 
     def test_the_listing_page_says_what_it_does(self):

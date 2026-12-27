@@ -21,9 +21,13 @@ account.
 
 ## How long it keeps it
 
-Until you delete it. A memory that you have forgotten no longer comes back in any search or list, but its
-text stays in the history inside the memory file. To delete everything, stop the agents that use Chronicle
-and delete the folder. Uninstalling a plugin does not delete the server's folder.
+Until you delete it. A memory that you have forgotten no longer comes back in any search or list of memories,
+but its text stays in the history inside the memory file. With the Hermes plugin, the conversation it came
+from is also still there, and a search can still find it.
+
+To delete everything, stop the agents that use Chronicle and delete the folder. If you set `db` in
+`config.json`, the memories are in that file instead, and other agents may use it too. Uninstalling a plugin
+does not delete the server's folder.
 
 The call log starts a new file at 20 MB and keeps one older file.
 

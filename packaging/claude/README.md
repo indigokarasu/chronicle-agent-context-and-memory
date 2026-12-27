@@ -47,6 +47,7 @@ hooks, and nothing keeps running after the session.
 | `chronicle.db` | Each memory that was saved, when, by which agent, and the history of corrections |
 | `config.json` | Settings |
 | `clients.json` | Which agents may use the memory and what each one may read |
+| `clients.lock` | Empty. It keeps two agents from changing `clients.json` at the same moment |
 
 The plugin writes no log of its calls. The memory file is not encrypted: anyone who can read your files
 can read it. Memories stay until you delete them.
@@ -83,8 +84,9 @@ covers other agents, running it on a server, and search by meaning.
 
 - **One memory:** ask Claude to forget it. It no longer comes back in any search or list, but its
   text stays in the history inside `chronicle.db`.
-- **Everything:** close Claude, then delete the folder `~/.chronicle`. This also deletes what other agents
-  saved there. Removing the plugin does not delete the folder.
+- **Everything:** close Claude, then delete the folder `~/.chronicle`, or the one you set in
+  `CHRONICLE_SERVER_HOME`. This also deletes what other agents saved there. Removing the plugin does not
+  delete the folder.
 
 ## If something is wrong
 
