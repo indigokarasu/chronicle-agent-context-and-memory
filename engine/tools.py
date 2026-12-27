@@ -8,12 +8,14 @@ read is ACL-filtered for the active principal (§15).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from typing import Any
 
 from . import access
 from .config import INFERENCE_TRUST
+from .connectors import connector_tools
 from . import speaker as _spk
 from .reducer import _normalize_value as _norm_fact_value
 
@@ -29,7 +31,7 @@ class Tools:
             return {"name": f"chronicle_{name}", "description": desc,
                     "parameters": {"type": "object", "properties": props or {}, "required": required or []}}
         text = {"type": "string"}
-        return [
+        out = [
             s("db_query", "Query a registered external SQLite database (SELECT-only).",
               {"db": text, "sql": text}, ["db", "sql"]),
             s("remember", "Store a fact/note/episode/reference/procedure in memory.",
@@ -88,6 +90,10 @@ class Tools:
             s("note_informed", "Record that the user was told something.", {"proposition": text}, ["proposition"]),
             s("unmerge", "Reverse an entity merge.", {"entity_id": text}, ["entity_id"]),
         ]
+        hub = getattr(self.core, "connectors", None)
+        if hub is not None and hub.items:       # no connector configured: the tool list is unchanged
+            out += [s(name, desc, props, req) for name, desc, props, req, _ro in connector_tools(hub)]
+        return out
 
     # -- dispatch ----------------------------------------------------------
 
@@ -100,6 +106,29 @@ class Tools:
             return json.dumps(fn(principal, args), default=str)
         except Exception as e:
             return json.dumps({"error": str(e)})
+
+    def _may(self, principal):
+        """May this principal use a connector: its read_acl, decided as for a local database."""
+        hub, retrieval = self.core.connectors, self.core.retrieval
+        return lambda name: access.can_read(hub.items[name].read_acl, retrieval.active_principal, principal)
+
+    def _t_connector_read(self, principal, a):
+        hub, a = self.core.connectors, dict(a)
+        name = a.pop("connector", None)
+        if not name:
+            return {"connectors": hub.list(self._may(principal))}
+        return hub.read(self._may(principal), name, a.pop("method", None) or "search", **a)
+
+    def _t_connector_review(self, principal, a):
+        hub, may = self.core.connectors, self._may(principal)
+        if a.get("collect"):
+            return hub.collect(may, a["collect"])
+        if a.get("proposal_id"):
+            return hub.review(may, principal, a["proposal_id"], a.get("decision"))
+        return {"proposals": hub.proposals(may, a.get("limit", 20))}
+
+    def _t_connector_act(self, principal, a):
+        return self.core.connectors.act(self._may(principal), a["connector"], a["action"], a.get("args"))
 
     def _t_resolve_pointer(self, principal, a):
         """A masked value leaves `«redacted:env:NAME»` or `«redacted:<handle>»`
@@ -181,10 +210,17 @@ class Tools:
         # for the same key onto the SAME belief_id, so the "new" belief overwrote the
         # "existing" one in place instead of superseding it as a distinct row (destroying
         # the losing value and self-linking the contradiction to its own replacement).
-        # Scoped to facts deliberately: for note/episode/reference/procedure that collapse
-        # is the DESIRED behavior (no contradiction policy applies to them), and it is what
-        # keeps N identical non-fact remembers deduping onto one belief_id / one search hit.
-        source_event = f"tool_remember_{uuid.uuid4().hex}" if kind == "fact" else "tool"
+        # Notes and episodes are keyed by their own text: N identical remembers still land
+        # on one belief_id / one search hit, while two different notes about one subject
+        # are two notes. With the shared literal the id came from the subject alone, so a
+        # second note about a subject replaced the first with no trace in search. A
+        # procedure or reference is named: saving that name again is an update of it.
+        if kind == "fact":
+            source_event = f"tool_remember_{uuid.uuid4().hex}"
+        elif kind in ("note", "episode"):
+            source_event = "tool_" + hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()[:32]
+        else:
+            source_event = "tool"
         payload = {"kind": kind, "key": key, "body": content,
                   "source_event": source_event, "source_type": "agent_tool_remember",
                   "salience": a.get("salience", "normal")}

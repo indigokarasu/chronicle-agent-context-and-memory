@@ -1351,7 +1351,7 @@ class Reducer:
         # disabled-by-default path byte-identical rather than merely equivalent.
         prov_source = p.get("provenance_source")
         if prov_source:
-            prov["source"] = str(prov_source)[:40]
+            prov["source"] = str(prov_source)[:200]
         provenance = json.dumps(prov)
         crit, crit_reason = classify_criticality(body, kind, key.get("note_type", ""))
         # Core identity facts about the user are always-known: elevate so they enter
