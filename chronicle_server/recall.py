@@ -1,0 +1,306 @@
+"""One ranked list over everything a client may read: saved memories and connected sources.
+
+Each record, passage and saved memory is scored the same way:
+
+  score = meaning (cosine) + words x (share of the question's rare words it holds) + small nudges
+
+The nudges: words in the title, how recent it is, down for a source's own bulk pattern
+(`demote`) and for memories nobody confirmed. Without an embedding model the meaning part
+drops out and `close` goes by words alone. The numbers are settings (`recall`), because
+`close_meaning` belongs to a model. Who may see what is the caller's decision: `sources`
+for records, `readable(owner, acl)` for memories.
+"""
+from __future__ import annotations
+
+import math
+import re
+import threading
+from datetime import date
+
+from engine.mask import mask
+
+from .index import np
+from .sync import meaning_tag
+
+STOP = set("a an and any are as at be been but by can could did do does doing for from get got had has have he her him "
+           "his how i in is it its just last me my of on or our she should so some tell than that the their them then "
+           "there these they this those to us was we were what when where which who whom whose why will with would you "
+           "your about most recent ever s t please know name called".split())
+CONFIRMED = ("user_direct", "user_directive", "agent_tool_remember", "correction", "connector")
+SAVED = (("facts", "fact", "entity_id, attribute, value", "valid_from"),
+         ("notes", "note", "subject, note_type, body", "valid_from"),
+         ("episodes", "episode", "'', '', summary", "occurred_at"))
+
+
+def terms(q) -> list:
+    out = []
+    for t in re.findall(r"[^\W_]+(?:-[^\W_]+)*", re.sub(r"['\u2019]s\b", " ", q.lower())):
+        if t not in STOP and t not in out and (len(t) > 1 or t.isdigit()):
+            out.append(t)
+    return out[:16]
+
+
+def phrase(s) -> str:
+    """text as an FTS5 phrase; empty when it holds no word"""
+    words = re.findall(r"\w+", str(s))
+    return '"%s"' % " ".join(words) if words else ""
+
+
+def window(text, words, size) -> str:
+    """the part of a long text around the question's words"""
+    text = mask((text or "").strip())            # before cutting: a secret's label may lie outside the window
+    if len(text) <= size:
+        return text
+    low, best = text.lower(), 0
+    hits = sorted(m.start() for w in words for m in list(re.finditer(re.escape(w[:6]), low))[:20])
+    if hits:
+        best = max(hits, key=lambda h: (sum(1 for x in hits if h <= x < h + size - 80), -h))
+    start = max(0, min(best - 80, len(text) - size))
+    return ("... " if start else "") + text[start:start + size].strip() + (" ..." if start + size < len(text) else "")
+
+
+def stem(w):
+    """a word's pattern in saved text: plural or not"""
+    return re.compile(r"\b" + re.escape(w[:-1] if len(w) > 4 and w.endswith("s") else w), re.I)
+
+
+class Recall:
+    def __init__(self, index, store, embedder, numbers: dict, specs: list):
+        self.index, self.store, self.embedder, self.k = index, store, embedder, numbers
+        self.skip = re.compile(numbers["skip"], re.I)
+        self.demote = {s["name"]: re.compile(s["demote"], re.I) for s in specs if s["demote"]}
+        self.cards = [s["name"] for s in specs if s["cards"]]
+        self.lock, self.saved, self.stamp = threading.Lock(), None, None
+
+    # -- saved memories
+
+    def _memories(self, tag):
+        """saved facts, notes and episodes with their vectors, read again after any change"""
+        c = self.store._conn()
+        stamp = (tag, c.execute("SELECT max(seq) FROM events").fetchone()[0],
+                 *c.execute("SELECT count(*), max(rowid) FROM memory_vectors").fetchone()[:2])
+        with self.lock:
+            if self.saved is not None and self.stamp == stamp:
+                return self.saved
+        vec = {} if not tag else dict(tuple(r) for r in c.execute(
+            "SELECT belief_id, embedding FROM memory_vectors WHERE model=?", (tag,)))
+        rows = []
+        for table, kind, cols, when in SAVED:
+            for r in c.execute("SELECT belief_id, %s, owner, read_acl, status, coalesce(%s, created_at), "
+                               "json_extract(provenance, '$.source_type'), created_at FROM %s "
+                               "WHERE status IN ('active', 'draft')" % (cols, when, table)):
+                text = r[3] or ""
+                if text.strip() and not self.skip.search(text):
+                    rows.append({"belief_id": r[0], "about": r[1] or "", "attribute": r[2] or "", "text": text,
+                                 "owner": r[4], "acl": r[5], "status": r[6], "day": (r[7] or "")[:10],
+                                 "origin": r[8] or "", "saved": (r[9] or "")[:10], "kind": kind})
+        m = None
+        width = max((len(v) for v in vec.values()), default=0)
+        if np is not None and width:
+            m = np.zeros((len(rows), width // 4), dtype=np.float32)
+            for i, r in enumerate(rows):
+                v = vec.get(r["belief_id"])
+                if v and len(v) == width:
+                    x = np.frombuffer(v, dtype=np.float32)
+                    m[i] = x / (float(np.linalg.norm(x)) or 1.0)
+        for r in rows:
+            r["hay"] = "%s %s %s" % (r["about"], r["attribute"].replace("_", " "), r["text"])
+        with self.lock:
+            self.saved, self.stamp = (rows, m), stamp
+        return rows, m
+
+    # -- ranking
+
+    def _query_vector(self, query):
+        """(vector or None, the model's tag or None, a note for the reader or None)"""
+        tag = meaning_tag(self.embedder)
+        if not tag:
+            return None, None, "no embedding model: matched by words only"
+        try:
+            q = np.array(self.embedder.embed_query(query), dtype=np.float32)
+            return q / (float(np.linalg.norm(q)) or 1.0), tag, None
+        except Exception as e:                           # the model is down: words still work
+            return None, tag, "meaning search unavailable (%s): matched by words only" % type(e).__name__
+
+    def search(self, query, limit, sources, readable, *, exact=None) -> dict:
+        """-> {"results", "close_match"}; `exact` keeps only what contains that phrase"""
+        words = terms(query)
+        q, tag, note = self._query_vector(query)
+        rows, m = self._memories(tag)
+        found, total, hold = [], len(rows), {w: {i for i, r in enumerate(rows) if stem(w).search(r["hay"])} for w in words}
+        if self.index.exists():
+            with self.index.reader() as c:
+                ix = self.index.loaded(c, tag)
+                total += ix["rows"]
+                have = {w: {r[0] for r in c.execute("SELECT rowid FROM words WHERE words MATCH ?", (phrase(w),))}
+                        for w in words if phrase(w)}
+                weight = self._weights(words, have, hold, total)
+                found = self._records(c, ix, q, have, weight, sources, exact)
+        else:
+            weight = self._weights(words, {}, hold, total)
+        found += self._saved(rows, m, q, hold, weight, words, readable, exact)
+        found.sort(key=lambda r: -r["score"])
+        out = self._mix(found, limit)
+        close = any(r["close"] for r in found[:5])
+        for r in out:
+            r["text"] = window(r["text"], words, self.k["text_chars"])
+        return {"results": [{k: v for k, v in r.items() if v not in (None, "")} for r in out], "close_match": close,
+                **({"note": note} if note else {})}
+
+    def _weights(self, words, have, hold, total) -> dict:
+        """how much each word of the question says: rare words more, words in every tenth row nothing"""
+        out = {}
+        for w in words:
+            n = len(have.get(w, ())) + len(hold[w])
+            if n <= max(20, self.k["common"] * total):
+                out[w] = math.log(1 + total / (1 + n))
+        return out
+
+    def _score(self, cos, cov, day):
+        """(score, close). cos is None where meaning is not known: then words alone decide"""
+        k = self.k
+        if cos is None:
+            return 0.5 + k["words"] * cov + self._age(day), cov >= k["close_words_only"]
+        return (cos + k["words"] * cov + self._age(day),
+                cos >= k["close_meaning"] or (cov >= k["close_words"] and cos >= k["close_floor"]))
+
+    def _age(self, day):
+        try:
+            years = (date.today().toordinal() - date.fromisoformat(day).toordinal()) / 365.25
+            return self.k["recent"] * math.exp(-max(0.0, years) / 2)
+        except (TypeError, ValueError):
+            return self.k["recent"] / 2
+
+    def _records(self, c, ix, q, have, weight, sources, exact) -> list:
+        k, m = self.k, ix["m"]
+        allowed = {ix["code"][s] for s in sources if s in ix["code"]}
+        if not allowed:
+            return []
+        sims = m @ q if m is not None and q is not None and m.shape[1] == len(q) else None
+
+        def cos(n):
+            i = ix["at"].get(n) if sims is not None else None
+            return None if i is None else float(sims[i])
+        total = sum(weight.values()) or 1.0
+        rare = max(weight, key=weight.get, default=None)
+        cand = set()
+        if exact:
+            cand = {r[0] for r in c.execute("SELECT rowid FROM words WHERE words MATCH ? LIMIT 20000", (exact,))
+                    if ix["src"].get(r[0]) in allowed}
+            if len(cand) > 600:
+                cand = set(sorted(cand, key=lambda n: (-(cos(n) or 0), -n))[:600])
+        else:
+            if sims is not None:
+                for s in allowed:
+                    idx = np.nonzero(ix["codes"] == s)[0]
+                    if len(idx):
+                        top = min(k["per_source"], len(idx))
+                        cand.update(int(ix["ids"][i]) for i in idx[np.argpartition(-sims[idx], top - 1)[:top]])
+            share = {}
+            for w in weight:
+                for n in have.get(w, ()):
+                    if ix["src"].get(n) in allowed:
+                        share[n] = share.get(n, 0.0) + weight[w]
+            # the best few of every source, so one large source cannot crowd out the rest
+            per = {}
+            for n in sorted(share, key=lambda n: (-share[n], -(cos(n) or 0), -n)):
+                s = ix["src"][n]
+                if per.get(s, 0) < k["word_rows"]:
+                    per[s] = per.get(s, 0) + 1
+                    cand.add(n)
+        out, ids = [], sorted(cand)
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            for n, source, rid, passage, typ, day, title, body, grp, link, ref in c.execute(
+                    "SELECT n, source, rid, passage, type, day, title, body, grp, link, ref FROM docs WHERE n IN (%s)"
+                    % ",".join("?" * len(part)), part):
+                cov = sum(weight[w] for w in weight if n in have.get(w, ())) / total
+                if sims is None and not cov and not exact:
+                    continue
+                s, close = self._score(cos(n), cov if rare and n in have.get(rare, ()) else 0.0, day)
+                s += k["words"] * cov * (0 if rare and n in have.get(rare, ()) else 1)
+                low = title.lower()
+                s += k["title"] * sum(weight[w] for w in weight if w in low) / total
+                if source in self.demote and self.demote[source].search("%s\n%s" % (title, body[:600])):
+                    s -= k["demote"]
+                out.append((s, rid, grp, {
+                    "source": source, "type": typ, "title": title, "when": day, "text": body, "score": round(s, 3),
+                    "close": close, "id": rid, "link": link, "source_ref": ref,
+                    "passage": None if passage is None else passage + 1}))
+        out.sort(key=lambda x: (-x[0], x[1]))
+        res, seen = [], set()
+        for _s, _rid, grp, r in out:
+            if grp not in seen:
+                seen.add(grp)
+                res.append(r)
+        return res[:120]
+
+    def _saved(self, rows, m, q, hold, weight, words, readable, exact) -> list:
+        k = self.k
+        sims = m @ q if m is not None and q is not None and m.shape[1] == len(q) else None
+        total = sum(weight.values()) or 1.0
+        rare, needle = max(weight, key=weight.get, default=None), exact.strip('"').lower() if exact else None
+        may, out = {}, []
+        for i, r in enumerate(rows):
+            key = (r["owner"], r["acl"])
+            if key not in may:
+                may[key] = readable(*key)
+            if not may[key] or (needle and needle not in " ".join(re.findall(r"\w+", r["hay"].lower()))):
+                continue
+            cov = sum(weight[w] for w in weight if i in hold[w]) / total
+            cos = float(sims[i]) if sims is not None and sims[i] else None
+            if not exact and ((cos is None and not cov) or (cos is not None and cos < 0.5 and cov < 0.4)):
+                continue
+            has_rare = bool(rare) and i in hold[rare]
+            s, close = self._score(cos, cov if has_rare else 0.0, r["day"])
+            s += 0 if has_rare else k["words"] * cov
+            s += 0.05 if r["origin"] in CONFIRMED else 0
+            s -= 0.06 if r["status"] == "draft" or r["kind"] == "episode" else 0
+            out.append((s, close, r))
+        out.sort(key=lambda x: (-x[0], x[2]["belief_id"]))
+        res, seen = [], set()
+        for s, close, r in out:
+            t = " ".join(re.findall(r"\w+", r["text"].lower()))[:200]
+            if t in seen:
+                continue
+            seen.add(t)
+            res.append({"source": "memory", "type": "unconfirmed " + r["kind"] if r["status"] == "draft" else r["kind"],
+                        "about": r["about"] if r["about"] not in ("general", "") else None,
+                        "attribute": r["attribute"] if r["kind"] == "fact" else None, "when": r["day"],
+                        "saved": r["saved"] if r["saved"] != r["day"] else None, "text": r["text"],
+                        "score": round(s, 3), "close": close, "belief_id": r["belief_id"], "saved_by": r["owner"]})
+        return res[:40]
+
+    @staticmethod
+    def _mix(res, limit) -> list:
+        """at most about 60% of a short list from one source, unless nothing else is left"""
+        cap, n, first, rest = max(2, math.ceil(limit * 0.6)), {}, [], []
+        for r in res:
+            n[r["source"]] = n.get(r["source"], 0) + 1
+            (first if n[r["source"]] <= cap else rest).append(r)
+        return (first[:limit] + rest[:max(0, limit - len(first))])[:limit]
+
+    # -- one name
+
+    def about(self, name, limit, sources, readable) -> list:
+        """cards with that name first (the sources marked `cards`), then what mentions it"""
+        exact, cards = phrase(name), []
+        if not exact:
+            return []
+        if self.index.exists():
+            with self.index.reader() as c:
+                for source in self.cards:
+                    if source not in sources:
+                        continue
+                    for rid, typ, day, title, body, link in c.execute(
+                            "SELECT d.rid, d.type, d.day, d.title, d.body, d.link FROM words w JOIN docs d ON d.n=w.rowid "
+                            "WHERE words MATCH ? AND d.source=? AND coalesce(d.passage, 0)=0 "
+                            "ORDER BY length(d.title), d.day DESC LIMIT 4", ("title : " + exact, source)):
+                        cards.append({"source": source, "type": typ, "card": True, "title": title, "when": day,
+                                      "text": window(body, [], self.k["text_chars"]), "id": rid, "link": link})
+        have = {(x["source"], x["id"]) for x in cards}
+        rest = [r for r in self.search(name, limit, sources, readable, exact=exact)["results"]
+                if (r["source"], r.get("id")) not in have]
+        return [{k: v for k, v in x.items() if v not in (None, "")} for x in cards] + rest
+
+

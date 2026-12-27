@@ -1,0 +1,546 @@
+"""The memory server (chronicle_server/, docs/server.md): limits per client, search, refresh, both transports.
+
+No test opens a socket: the HTTP handler is driven over in-memory files, stdio through pipes.
+All data is made up."""
+
+import io
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))
+
+import fixtures_connector as demo
+from _tmp_support import temp_home
+
+from chronicle_server import cli, clients
+from chronicle_server.http_transport import handler_for, host_name
+from chronicle_server.memory import Memory
+from chronicle_server.protocol import LEGACY, MODERN, VERSION_KEY, Protocol
+from chronicle_server.settings import Settings, SettingsError
+from chronicle_server.sync import vectors
+from chronicle_server.tables import TableConnector, day
+from engine.conformance import check
+
+try:
+    import numpy
+except ImportError:
+    numpy = None
+
+LETTERS = [
+    (1, "Pottery fair", "Stalls open at nine, bring the blue bowls", "2026-02-01", "work", None),
+    (2, "Re: Pottery fair", "The kiln is booked for Thursday", "2026-02-03", "work", None),
+    (3, "Boiler service", "Fakeville Heating comes on 12 March", "2026-01-10", "home", None),
+    (4, "Diary", "Kept private", "2026-01-11", "Private things", None),
+]
+
+
+class Meaning:
+    """A made-up embedding model: words map to a few themes, so 'crockery' is close to 'bowls'."""
+    THEMES = (("pottery", "bowls", "crockery", "kiln", "ceramics"), ("boiler", "heating", "radiator", "warm"),
+              ("tea", "drink", "oolong"), ("bees", "honey", "hive"))
+    model, down = "fake-meaning", False
+
+    def model_tag(self):
+        return self.model
+
+    def embed(self, text):
+        if self.down:
+            raise ConnectionError("the model is off")
+        words = re.findall(r"\w+", text.lower())
+        v = [float(sum(w in t for w in words)) for t in self.THEMES] + [0.3]
+        n = sum(x * x for x in v) ** 0.5
+        return [x / n for x in v]
+
+    embed_query = embed_document = embed
+
+    def embed_batch(self, texts, chunk=16):
+        return [self.embed(t) for t in texts]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(temp_home())
+        self.letters = self.home / "letters.db"
+        c = sqlite3.connect(self.letters)
+        c.execute("CREATE TABLE letters(id INTEGER PRIMARY KEY, subject TEXT, note TEXT, sent TEXT, box TEXT, link TEXT)")
+        c.executemany("INSERT INTO letters VALUES(?,?,?,?,?,?)", LETTERS)
+        c.commit()
+        c.close()
+        (self.home / "people.json").write_text(json.dumps(demo.ROWS), encoding="utf-8")
+        self.config = {"engine": {"embeddings": {"model": "hashing"}}, "sources": [
+            {"name": "letters", "path": "letters.db", "table": "letters", "id_column": "id", "title_column": "subject",
+             "columns": ["note", "box"], "date_column": "sent", "link_column": "link", "one_per_title": True,
+             "exclude": [{"column": "box", "contains": "private"}]},
+            {"name": "people", "connector": str(ROOT / "tests" / "fixtures_connector.py"), "cards": True,
+             "options": {"data": str(self.home / "people.json")}, "propose": True}]}
+        self.write(self.config)
+        clients.save(self.home / "clients.json", {
+            "desk": {"id": "desk", "access": "write", "reads": ["*"], "sources": ["*"], "token_sha256": clients.digest("desk-token")},
+            "phone": {"id": "phone", "access": "write", "reads": [], "sources": ["letters"], "token_sha256": clients.digest("phone-token")},
+            "guest": {"id": "guest", "access": "read", "reads": ["phone"], "sources": []}})
+
+    def write(self, config):
+        (self.home / "config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    def memory(self, refresh=True, meaning=False):
+        m = Memory(Settings.load(self.home))
+        self.addCleanup(m.close)
+        if meaning:
+            m.core.embedder = m.core.reducer.embedder = m.recall.embedder = Meaning()
+        if refresh:
+            self.assertEqual(m.refresh()["problems"], [])
+        return m
+
+    @staticmethod
+    def run_as(m, who, tool, **args):
+        m.clients.refresh()
+        return m.run(m.clients.by_id[who], tool, args)
+
+    def set_client(self, who, **change):
+        known = clients.read(self.home / "clients.json")
+        known[who].update(change)
+        clients.save(self.home / "clients.json", known)
+
+
+class TestLimits(Base):
+    def test_a_client_sees_only_what_is_listed_for_it(self):
+        m = self.memory()
+        self.run_as(m, "desk", "memory_remember", content="Desk says the cello is in the attic")
+        self.run_as(m, "phone", "memory_remember", content="Phone says the cello was tuned")
+
+        def cello(who):
+            return sorted(r["saved_by"] for r in self.run_as(m, who, "memory_search", query="cello")["memories"])
+        self.assertEqual(cello("desk"), ["desk", "phone"])
+        self.assertEqual(cello("phone"), ["phone"])
+        self.assertEqual(cello("guest"), ["phone"])
+        self.assertEqual({r["source"] for r in self.run_as(m, "desk", "memory_search", query="Pat bees kiln")["memories"]},
+                         {"people", "letters"})
+        self.assertEqual({r["source"] for r in self.run_as(m, "phone", "memory_search", query="Pat bees kiln")["memories"]},
+                         {"letters"})
+        self.assertEqual(self.run_as(m, "guest", "memory_search", query="Pat bees kiln")["memories"], [])
+        self.assertNotIn("attic", json.dumps(self.run_as(m, "phone", "memory_about", name="cello")))
+
+    def test_a_read_client_cannot_write_by_any_route(self):
+        m = self.memory()
+        names = [t["name"] for t in m.tools_for(m.clients.by_id["guest"])]
+        self.assertEqual(names, ["memory_search", "memory_answer", "memory_about", "memory_status"])
+        self.assertIn("may not use", self.run_as(m, "guest", "memory_remember", content="x")["error"])
+        with self.assertRaises(sqlite3.OperationalError):     # nor on the thread its calls run on
+            m.ro_pool.submit(lambda: m.core.store._conn().execute("DELETE FROM events")).result()
+
+    def test_changing_memories(self):
+        m = self.memory()
+        mine = self.run_as(m, "phone", "memory_remember", content="The spare key is under the pot")["belief_id"]
+        theirs = self.run_as(m, "desk", "memory_remember", content="The bins go out on Monday")["belief_id"]
+        self.assertEqual(self.run_as(m, "phone", "memory_forget", belief_id=theirs), {"error": "no such memory"})
+        self.assertIn("itself", self.run_as(m, "desk", "memory_forget", belief_id=mine)["error"])
+        self.set_client("desk", can_change="any")
+        self.run_as(m, "desk", "memory_correct", belief_id=mine, new_value="The spare key is in the shed")
+        texts = [r["text"] for r in self.run_as(m, "phone", "memory_search", query="spare key")["memories"]]
+        self.assertEqual(texts, ["The spare key is in the shed"])
+
+    def test_two_facts_and_an_empty_event(self):
+        m = self.memory()
+        r = self.run_as(m, "desk", "memory_remember", content="oolong", subject="user", attribute="Favorite tea")
+        self.assertEqual(r["status"], "stored")
+        found = self.run_as(m, "desk", "memory_search", query="favorite tea")["memories"][0]
+        self.assertEqual((found["text"], found["attribute"]), ("oolong", "favorite_tea"))
+        self.assertIn("not saved", self.run_as(m, "desk", "memory_remember", content="New Message", subject="user",
+                                               attribute="attended_event")["error"])
+
+    def test_changes_to_the_client_list_count_at_once(self):
+        m = self.memory()
+        self.assertIsNotNone(m.clients.by_token("Bearer phone-token"))
+        self.set_client("phone", enabled=False)
+        m.clients.refresh()
+        self.assertIsNone(m.clients.by_token("Bearer phone-token"))
+        self.set_client("phone", enabled=True, sources=["people"])
+        m.clients.refresh()
+        self.assertEqual({r["source"] for r in self.run_as(m, "phone", "memory_search", query="bees kiln")["memories"]}, {"people"})
+        (self.home / "clients.json").write_text("{broken")
+        m.clients.refresh()
+        self.assertIsNone(m.clients.by_token("Bearer desk-token"))
+        self.assertTrue(m.clients.problem)
+
+    def test_tools_list_narrows(self):
+        self.set_client("desk", tools=["memory_search"])
+        m = self.memory()
+        self.assertEqual([t["name"] for t in m.tools_for(m.clients.by_id["desk"])], ["memory_search"])
+        self.assertIn("may not use", self.run_as(m, "desk", "memory_status")["error"])
+
+    def test_arguments_are_checked(self):
+        m = self.memory()
+        for args, words in (({}, "missing argument: query"), ({"query": 3}, "must be text"), ({"query": "x", "limit": 0}, "positive"),
+                            ({"query": "x", "limit": True}, "positive"), ({"query": "x", "colour": "red"}, "unknown argument"),
+                            ({"query": "x" * 9000}, "too long"), ({"query": "x", "source": "secrets"}, "no such source")):
+            self.assertIn(words, self.run_as(m, "desk", "memory_search", **args)["error"])
+        self.assertEqual(self.run_as(m, "desk", "launch")["error"], "unknown tool: launch")
+
+    def test_secrets_are_hidden_everywhere_and_calls_are_logged(self):
+        m = self.memory()
+        self.run_as(m, "phone", "memory_remember", content="The gate code is 5512 for deliveries")
+        for tool, args in (("memory_search", {"query": "Pat Testley potter door code"}), ("memory_about", {"name": "Pat Testley"}),
+                           ("connector_read", {"connector": "people", "query": "potter"}), ("memory_search", {"query": "gate deliveries"})):
+            out = json.dumps(self.run_as(m, "desk", tool, **args), ensure_ascii=False)
+            self.assertNotRegex(out, "4821|5512")
+            self.assertIn("«hidden", out)
+        log = self.home / "logs" / "calls.jsonl"
+        lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(x["client"], x["tool"]) for x in lines[:2]], [("phone", "memory_remember"), ("desk", "memory_search")])
+        self.assertNotRegex(log.read_text(encoding="utf-8"), "4821|5512")
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        with sqlite3.connect(self.home / "index" / "index.db") as c:
+            self.assertNotIn("4821", "".join(r[0] for r in c.execute("SELECT body FROM docs")))
+        c.close()
+
+
+class TestSearch(Base):
+    def test_words_alone(self):
+        m = self.memory()
+        r = self.run_as(m, "desk", "memory_search", query="when does Fakeville Heating come")
+        self.assertEqual((r["memories"][0]["title"], r["memories"][0]["when"], r["close_match"]), ("Boiler service", "2026-01-10", True))
+        self.assertIn("words only", r["note"])
+        r = self.run_as(m, "desk", "memory_search", query="passport renewal")
+        self.assertEqual((r["memories"], r["close_match"]), ([], False))
+        self.assertFalse(self.run_as(m, "desk", "memory_answer", query="passport renewal")["found"])
+        self.assertTrue(self.run_as(m, "desk", "memory_answer", query="Fakeville Heating boiler")["found"])
+
+    def test_one_result_per_title_when_asked_for(self):
+        titles = [r["title"] for r in self.run_as(self.memory(), "desk", "memory_search", query="pottery fair", source="letters")["memories"]]
+        self.assertEqual(len(titles), 1)
+
+    def test_an_excluded_row_is_nowhere(self):
+        m = self.memory()
+        self.assertNotIn("Kept private", json.dumps(self.run_as(m, "desk", "memory_search", query="diary kept private")))
+        self.assertIsNone(self.run_as(m, "desk", "connector_read", connector="letters", method="get", id="4")["record"])
+
+    def test_about_puts_a_persons_own_record_first(self):
+        m = self.memory()
+        self.run_as(m, "desk", "memory_remember", content="Pat Testley plays the cello on Sundays")
+        r = self.run_as(m, "desk", "memory_about", name="Pat Testley")["results"]
+        self.assertEqual((r[0]["source"], r[0]["card"], r[0]["id"]), ("people", True, "p1"))
+        self.assertIn("cello", json.dumps(r[1:]))
+        self.assertEqual(self.run_as(m, "desk", "memory_about", name="???")["results"], [])
+
+    def test_before_the_first_refresh_and_without_sources(self):
+        self.write({**self.config, "sources": []})
+        m = self.memory(refresh=False)
+        self.run_as(m, "desk", "memory_remember", content="Robin Samplewood keeps bees")
+        r = self.run_as(m, "desk", "memory_search", query="who keeps bees")
+        self.assertEqual((len(r["memories"]), r["close_match"]), (1, True))
+        self.assertEqual(m.refresh()["problems"], [])
+
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_meaning(self):
+        m = self.memory(meaning=True)
+        r = self.run_as(m, "desk", "memory_search", query="crockery", source="letters")
+        self.assertEqual((r["memories"][0]["title"], r["close_match"]), ("Re: Pottery fair", True))
+        self.assertNotIn("note", r)
+        self.run_as(m, "desk", "memory_remember", content="Oolong in the mornings")
+        r = self.run_as(m, "desk", "memory_search", query="which drink")
+        self.assertEqual((r["memories"][0]["text"], r["close_match"]), ("Oolong in the mornings", True))
+
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_with_the_model_down_words_still_find_and_still_count_as_close(self):
+        m = self.memory(meaning=True)
+        m.recall.embedder.down = True
+        r = self.run_as(m, "desk", "memory_answer", query="Fakeville Heating boiler")
+        self.assertTrue(r["found"])
+        self.assertIn("unavailable", self.run_as(m, "desk", "memory_search", query="boiler")["note"])
+
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_another_model_makes_new_vectors_and_an_interrupted_run_goes_on(self):
+        m = self.memory(meaning=True)
+        e = m.core.embedder
+        e.model = "fake-meaning-2"
+        c = m.index.writer()
+        self.addCleanup(c.close)
+        e.down = True
+        self.assertEqual(vectors(c, m.index, e)["embedded"], 0)
+        e.down = False
+        self.assertEqual(vectors(c, m.index, e), {"embedded": 8, "waiting": 0})
+        self.assertEqual(self.run_as(m, "desk", "memory_search", query="crockery", source="letters")["memories"][0]["title"], "Re: Pottery fair")
+
+
+class TestRefresh(Base):
+    def edit(self, sql, *args):
+        with sqlite3.connect(self.letters) as c:
+            c.execute(sql, args)
+        c.close()
+
+    def test_only_what_changed_is_read_in_again(self):
+        m = self.memory()
+        self.assertEqual({k: v for k, v in m.refresh()["sources"]["letters"].items() if k != "seconds"},
+                         {"new": 0, "changed": 0, "gone": 0, "records": 3})
+        self.edit("UPDATE letters SET note='The kiln is booked for Friday' WHERE id=2")
+        self.edit("DELETE FROM letters WHERE id=3")
+        self.edit("INSERT INTO letters VALUES(9, 'Honey order', 'Six jars', '2026-03-01', 'home', NULL)")
+        r = m.refresh()["sources"]["letters"]
+        self.assertEqual((r["new"], r["changed"], r["gone"]), (1, 1, 1))
+        self.assertIn("Friday", json.dumps(self.run_as(m, "desk", "memory_search", query="kiln booked")))
+        self.assertNotIn("Boiler service", json.dumps(self.run_as(m, "desk", "memory_search", query="boiler service")))
+
+    def test_a_source_that_fails_or_empties_is_left_as_it_was(self):
+        with sqlite3.connect(self.letters) as c:
+            c.executemany("INSERT INTO letters VALUES(?,?,?,?,?,?)", [(100 + i, "Letter %d" % i, "x", "2026-01-01", "home", None) for i in range(30)])
+        c.close()
+        m = self.memory()
+        self.edit("DELETE FROM letters WHERE id>=100")
+        rep = m.refresh()
+        self.assertIn("letters was left as it was", rep["problems"][0])
+        self.assertIn("people", rep["sources"])
+        self.assertTrue(self.run_as(m, "desk", "memory_search", query="Letter 17")["memories"])
+        self.assertEqual(m.refresh(accept_shrink=True)["sources"]["letters"]["gone"], 30)
+        os.rename(self.letters, str(self.letters) + ".away")
+        self.assertIn("letters was left as it was", m.refresh()["problems"][0])
+        self.assertTrue(self.run_as(m, "desk", "memory_search", query="Fakeville Heating")["memories"])
+
+    def test_one_at_a_time(self):
+        m = self.memory()
+        with sqlite3.connect(self.home / "index" / "refresh.lock", isolation_level=None) as c:
+            c.execute("BEGIN EXCLUSIVE")
+            self.assertEqual(m.refresh(), {"problems": ["another refresh is running"]})
+        c.close()
+
+    def test_a_source_taken_out_of_the_settings_leaves_the_index(self):
+        self.memory().close()
+        self.write({**self.config, "sources": self.config["sources"][:1]})
+        m = self.memory()
+        self.assertEqual(self.run_as(m, "desk", "memory_search", query="library bees")["memories"], [])
+
+    def test_proposed_facts_wait_for_review(self):
+        m = self.memory()
+        waiting = self.run_as(m, "desk", "connector_review")["proposals"]
+        self.assertEqual([p["value"] for p in waiting], ["Trip to Fakeville on 2026-02-01", "Trip to Exampleton on 2026-02-03"])
+        self.assertEqual(self.run_as(m, "phone", "connector_review")["error"], "this client may not use connector_review")
+        self.assertNotIn("belief_id", json.dumps(self.run_as(m, "desk", "memory_search", query="trip to Fakeville")))
+        self.assertEqual(self.run_as(m, "desk", "connector_review", proposal_id=waiting[0]["proposal_id"], decision="accept")["status"], "accepted")
+        found = self.run_as(m, "desk", "memory_search", query="trip to Fakeville", source="memory")["memories"]
+        self.assertEqual([(r["text"], r["saved_by"]) for r in found], [("Trip to Fakeville on 2026-02-01", "desk")])
+
+    def test_due(self):
+        m = self.memory(refresh=False)
+        self.assertTrue(m._due())
+        m.refresh()
+        self.assertFalse(m._due())
+        m.settings.data["refresh_minutes"] = 0.00001
+        self.assertTrue(m._due() or not __import__("time").sleep(1.1) and m._due())
+        m.settings.data["refresh_minutes"] = 0
+        self.assertFalse(m._due())
+
+
+class TestTables(Base):
+    def test_a_table_passes_the_connector_test(self):
+        spec = Settings.load(self.home).sources[0]
+        self.assertEqual(check(lambda o: TableConnector(spec), {"db": str(self.letters)}), [])
+
+    def test_full_text_from_another_database(self):
+        c = sqlite3.connect(self.home / "bodies.db")
+        c.execute("CREATE TABLE bodies(letter INTEGER, body TEXT)")
+        c.execute("INSERT INTO bodies VALUES(3, ?)", ("Dear customer. " * 200 + "The annual visit costs forty florins. " + "Yours. " * 200,))
+        c.commit()
+        c.close()
+        self.config["sources"][0]["text"] = {"path": "bodies.db", "table": "bodies", "key_column": "letter", "join_column": "id", "text_column": "body"}
+        self.write(self.config)
+        r = self.run_as(self.memory(), "desk", "memory_search", query="annual visit florins")["memories"][0]
+        self.assertEqual(r["title"], "Boiler service")
+        self.assertGreater(r["passage"], 1)
+        self.assertIn("forty florins", r["text"])
+
+    def test_dates(self):
+        self.assertEqual([day(x) for x in (1767225600, 1767225600000, "2026-01-01T10:00:00Z", '["2025-01-01", "2026-02-02"]', None, "soon", 7)],
+                         ["2026-01-01", "2026-01-01", "2026-01-01", "2026-02-02", "", "", ""])
+
+    def test_a_day_on_which_everything_was_touched_says_nothing(self):
+        c = sqlite3.connect(self.home / "files.db")
+        c.execute("CREATE TABLE files(id TEXT, name TEXT, changed TEXT, made TEXT)")
+        c.executemany("INSERT INTO files VALUES(?,?,?,?)", [("f%d" % i, "file %d" % i, "2026-05-05", "2020-01-01") for i in range(120)]
+                      + [("g", "fresh file", "2026-06-06", "2020-01-01")])
+        c.commit()
+        c.close()
+        s = Settings(self.home, {"sources": [{"name": "files", "path": "files.db", "table": "files", "id_column": "id", "title_column": "name",
+                                              "columns": ["name"], "date_column": "changed", "created_column": "made"}]})
+        t = TableConnector(s.sources[0])
+        self.assertEqual((t.get("f5")["when"], t.get("g")["when"]), ("2020-01-01", "2026-06-06"))
+
+
+class TestSettings(Base):
+    def test_mistakes_are_named(self):
+        table = self.config["sources"][0]
+        for bad, words in (({"colour": 1}, "unknown key colour"), ({"engine": {"principals": {}}}, "clients.json"),
+                           ({"engine": {"db_path": "x"}}, "use db"), ({"recall": {"wrods": 1}}, "wrods"),
+                           ({"recall": {"skip": "("}}, "valid pattern"), ({"refresh_minutes": -1}, "refresh_minutes"),
+                           ({"sources": [{**table, "tabel": 1}]}, "tabel"), ({"sources": [{"name": "x"}]}, "needs path"),
+                           ({"sources": [table, table]}, "same name"), ({"sources": [{**table, "name": "memory"}]}, "cannot be used"),
+                           ({"sources": [{**table, "text": {"path": "x"}}]}, "text needs"), ({"listen": {"prot": 1}}, "prot")):
+            with self.assertRaisesRegex(SettingsError, words, msg=str(bad)):
+                Settings(self.home, bad)
+
+    def test_hermes_side_jobs_are_off(self):
+        e = Settings(self.home, {}).engine_config()
+        self.assertEqual([e["git"]["enabled"], e["reaper"]["enabled"], e["sources"]["ocas_journals"]["enabled"]], [False] * 3)
+
+
+class TestProtocol(Base):
+    def setUp(self):
+        super().setUp()
+        self.m = self.memory()
+        self.p = Protocol(self.m)
+        self.desk = self.m.clients.by_id["desk"]
+
+    def ask(self, method, params=None, headers=None):
+        return self.p.handle(self.desk, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}, headers)
+
+    def test_the_older_versions(self):
+        for v in LEGACY:
+            r = self.ask("initialize", {"protocolVersion": v})[1]["result"]
+            self.assertEqual((r["protocolVersion"], r["serverInfo"]["name"]), (v, "chronicle"))
+        self.assertEqual(self.ask("initialize", {"protocolVersion": "1999-01-01"})[1]["result"]["protocolVersion"], LEGACY[0])
+        self.assertEqual(self.ask("ping")[1]["result"], {})
+        self.assertEqual(self.p.handle(self.desk, {"jsonrpc": "2.0", "method": "notifications/initialized"}), (202, None))
+        self.assertEqual(self.ask("server/discover")[1]["error"]["code"], -32601)
+        r = self.ask("tools/call", {"name": "memory_search", "arguments": {"query": "kiln"}})[1]["result"]
+        self.assertFalse(r["isError"])
+        self.assertEqual(json.loads(r["content"][0]["text"]), r["structuredContent"])
+
+    def test_the_stateless_version(self):
+        meta = {"_meta": {VERSION_KEY: MODERN}}
+        head = {"MCP-Protocol-Version": MODERN, "Mcp-Method": "server/discover"}
+        r = self.ask("server/discover", meta, head)[1]["result"]
+        self.assertEqual((r["resultType"], r["cacheScope"], r["supportedVersions"][0]), ("complete", "private", MODERN))
+        call = {"name": "memory_status", "arguments": {}, **meta}
+        head = {"MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/call", "Mcp-Name": "memory_status"}
+        self.assertEqual(self.ask("tools/call", call, head)[0], 200)
+        self.assertEqual(self.ask("tools/call", call, {**head, "Mcp-Name": "=?base64?bWVtb3J5X3N0YXR1cw==?="})[0], 200)
+        for change in ({"Mcp-Name": "other"}, {"Mcp-Method": "tools/list"}, {"MCP-Protocol-Version": LEGACY[0]}):
+            status, r = self.ask("tools/call", call, {**head, **change})
+            self.assertEqual((status, r["error"]["code"]), (400, -32020), change)
+        self.assertEqual(self.ask("tools/list", {"_meta": {VERSION_KEY: "2031-01-01"}})[1]["error"]["code"], -32022)
+        self.assertEqual(self.ask("initialize", meta, None)[0], 404)
+
+    def test_nonsense(self):
+        for msg in ([], "x", {"id": 1}, {"jsonrpc": "2.0", "id": 1, "method": 4}):
+            self.assertEqual(self.p.handle(self.desk, msg)[0], 400)
+        self.assertEqual(self.ask("tools/list", [1])[0], 400)
+        self.assertTrue(self.ask("tools/call", {"name": "memory_search", "arguments": [1]})[1]["result"]["isError"])
+
+    def test_a_crash_leaks_nothing(self):
+        with mock.patch.object(self.m, "run", side_effect=RuntimeError("/secret/path")), self.assertLogs("chronicle.server", "ERROR"):
+            out = json.dumps(self.ask("tools/call", {"name": "memory_search", "arguments": {"query": "x"}}))
+        self.assertIn("the tool failed (RuntimeError)", out)
+        self.assertNotIn("secret", out)
+
+    # -- HTTP, without a socket
+
+    def http(self, method="POST", path="/mcp", body=None, listen=None, **headers):
+        h = {"Host": "127.0.0.1:8790", "Authorization": "Bearer desk-token", **{k.replace("_", "-"): v for k, v in headers.items()}}
+        raw = b"" if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
+        if method == "POST":
+            h.setdefault("Content-Length", str(len(raw)))
+        text = "%s %s HTTP/1.0\r\n%s\r\n" % (method, path, "".join("%s: %s\r\n" % kv for kv in h.items() if kv[1] is not None))
+        out = io.BytesIO()
+
+        class Conn:
+            def makefile(self, mode, *a):
+                return io.BytesIO(text.encode() + raw)
+
+            def sendall(self, b):
+                out.write(b)
+
+            def settimeout(self, t):
+                pass
+        cls = handler_for(self.p, {"host": "127.0.0.1", "port": 0, "allowed_hosts": [], "allowed_origins": [], **(listen or {})})
+        cls(Conn(), ("127.0.0.1", 1), None)
+        head, _, rest = out.getvalue().partition(b"\r\n\r\n")
+        return int(head.split()[1]), json.loads(rest) if rest else None
+
+    def test_http(self):
+        ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        self.assertEqual(self.http(body=ping), (200, {"jsonrpc": "2.0", "id": 1, "result": {}}))
+        self.assertEqual(self.http(body={"jsonrpc": "2.0", "method": "notifications/initialized"}), (202, None))
+        self.assertEqual(self.http("GET", "/health", Authorization=None), (200, {"ok": True}))
+        for status, kw in ((401, {"Authorization": None}), (401, {"Authorization": "Bearer nope"}), (401, {"Authorization": "Basic x"}),
+                           (403, {"Host": "evil.example"}), (403, {"Origin": "https://evil.example"}), (404, {"path": "/other"}),
+                           (411, {"Content_Length": None}), (413, {"Content_Length": "99999999"}), (400, {"body": b"{nope"})):
+            self.assertEqual(self.http(**{"body": ping, **kw})[0], status, kw)
+        self.assertEqual(self.http("GET", "/health", Host="evil.example")[0], 404)
+        self.assertEqual(self.http("GET", "/mcp")[0], 405)
+        open_to = {"allowed_hosts": ["memory.example.com"], "allowed_origins": ["https://app.example.com"]}
+        self.assertEqual(self.http(body=ping, listen=open_to, Host="memory.example.com", Origin="https://app.example.com")[0], 200)
+
+    def test_listening_beyond_this_machine_needs_names(self):
+        with self.assertRaisesRegex(SettingsError, "allowed_hosts"):
+            handler_for(self.p, {"host": "0.0.0.0", "port": 1, "allowed_hosts": [], "allowed_origins": []})
+        self.assertEqual([host_name(x) for x in ("[::1]:80", "::1", "a.example:1", "A.example", None)],
+                         ["::1", "::1", "a.example", "a.example", ""])
+
+
+class TestCommandLine(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(temp_home()) / "server"
+        self.env = {**os.environ, "CHRONICLE_EMBED_MODEL": "hashing", "CHRONICLE_SERVER_HOME": str(self.home)}
+
+    def cli(self, *args, code=0, stdin=None):
+        r = subprocess.run([sys.executable, str(ROOT / "chronicle_server"), *args], capture_output=True, text=True, env=self.env,
+                           cwd=str(self.home.parent), input=stdin)
+        self.assertEqual(r.returncode, code, r.stderr + r.stdout)
+        return r.stdout
+
+    def test_from_nothing_to_a_connected_agent(self):
+        self.cli("init")
+        self.cli("init", code=2)
+        token = self.cli("client", "add", "desk", "--write", "--reads", "*").strip()
+        self.assertGreater(len(token), 30)
+        saved = (self.home / "clients.json").read_text()
+        self.assertNotIn(token, saved)
+        self.assertIn(clients.digest(token), saved)
+        for f in ("clients.json", "config.json"):
+            self.assertEqual((self.home / f).stat().st_mode & 0o777, 0o600)
+        self.cli("call", "memory_remember", '{"content": "Pat Testley keeps bees"}', "--client", "desk")
+        self.assertIn("keeps bees", self.cli("call", "memory_search", '{"query": "bees"}', "--client", "desk"))
+        out = self.cli("serve", "--stdio", "--client", "desk", stdin="\n".join(json.dumps(x) for x in (
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": LEGACY[0]}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "bees"}}})) + "\nnope\n")
+        answers = [json.loads(x) for x in out.splitlines()]
+        self.assertEqual([a.get("id") for a in answers], [1, 2, None])
+        self.assertIn("keeps bees", json.dumps(answers[1]))
+        self.assertIn("client      desk, write", self.cli("check"))
+        q = self.home / "q.jsonl"
+        q.write_text('{"query": "who keeps bees", "expect": "Testley"}\n{"query": "passport number", "unknown": true}\n')
+        self.assertIn("found 1 of 1 in the first five; 0 of 1 unknowns", self.cli("score", str(q), "--client", "desk"))
+        self.cli("client", "off", "desk")
+        self.cli("call", "memory_search", '{"query": "bees"}', "--client", "desk", code=2)
+        self.cli("client", "remove", "desk")
+        self.cli("client", "off", "desk", code=2)
+
+    def test_what_it_prints_for_other_programs(self):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+            base = ["--home", str(self.home)]
+            for args in (["init"], ["client", "add", "desk"], ["connect", "desk"], ["connect", "desk", "--stdio"],
+                         ["connect", "desk", "--format", "claude", "--url", "https://memory.example.com/mcp"],
+                         ["connect", "desk", "--format", "hermes"], ["service", "--format", "systemd"], ["service", "--format", "launchd"]):
+                self.assertEqual(cli.main(base + args), 0, args)
+        out = out.getvalue()
+        self.assertIn('"url": "http://127.0.0.1:8790/mcp"', out)
+        self.assertIn("claude mcp add --transport http --scope user chronicle https://memory.example.com/mcp", out)
+        self.assertIn("Bearer YOUR_TOKEN", out)
+        self.assertIn("ExecStart=", out)
+        self.assertIn("<key>ProgramArguments</key>", out)
+
+    def test_it_runs_as_a_module_too(self):
+        r = subprocess.run([sys.executable, "-m", "chronicle_server", "--version"], cwd=str(ROOT), capture_output=True, text=True)
+        self.assertRegex(r.stdout, r"^Chronicle \d+\.\d+\.\d+")
+
+
+if __name__ == "__main__":
+    unittest.main()

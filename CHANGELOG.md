@@ -3,6 +3,26 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.13.0
+
+Chronicle now works with any agent, not only Hermes. Nothing changes for a Hermes install that doesn't use the new parts.
+
+**Added**
+
+- **A memory server for agents without Hermes.** `python3 -m chronicle_server` runs Chronicle on its own and offers it over MCP to Claude Code, Muse, Hermes or any other agent that speaks it. An agent on the same computer can start it itself, or it can keep running and serve several agents over HTTP, on your computer or on a server of yours. Every agent gets its own token, and `clients.json` says whose memories and which sources it may read, and whether it may write. `python3 -m chronicle_server init` sets it up. The guide is `docs/server.md`.
+- **One search over memories and connected data.** The server's search ranks saved memories and records from other stores in one list, by meaning when a local embedding model is there and by words when it isn't. Each result says whether it is a close match, so an agent can tell "not known" from "weak guess". A connected source is read in again when it changes, and only the changed records.
+- **Connectors.** One small set of methods for every store Chronicle reads: say what it holds, report its health, look up a record, search, list changes, and suggest facts. A connector is one file in the project whose data it reads, and it works the same in Hermes and through the server. Reading is all it does by default. A fact it suggests waits for review and is not in memory until someone accepts it. An action that changes something outside runs only if the config names it. `docs/connectors.md` shows how to write one, and `scripts/check_connector.py` tests it.
+- **Secrets are hidden in connected data.** Text from connectors, and everything the server returns, has passwords, codes, keys, and card, bank and government ID numbers replaced before an agent sees it.
+
+**Fixes**
+
+- **`chronicle_ask_about` respects a source's access setting.** It returned records from a connected database, and counts of them, to agents that the database's `read_acl` shuts out.
+- **A second note about the same subject no longer replaces the first.** `chronicle_remember` gave every note on one subject the same id, so saving another one overwrote it. Saving the same note twice still leaves one. Notes that were replaced before this version are still in the event log.
+
+**Unchanged**
+
+- `federation.local_dbs` and skill journals work as before. Chronicle still installs nothing: the server uses the standard library, and `numpy` is optional.
+
 ## 5.12.4
 
 **Fixes**

@@ -36,7 +36,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           # cryptography: Hermes installs it, and the git mirror uses it for AES-GCM.
+          # numpy: optional, for the memory server's search by meaning. 3.11 runs without it.
           pip install pytest pyyaml cryptography
+          if [ "${{ matrix.python-version }}" != "3.11" ]; then pip install numpy; fi
           pip install -e .
 
       - name: Run tests
