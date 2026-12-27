@@ -3,6 +3,7 @@
 All data is made up."""
 
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -150,6 +151,9 @@ class TestSearch(Base):
         self.assertEqual(t.get("5")["when"], "2025-06-01")      # again a day on which everything was touched
 
     def test_port_zero_is_a_port(self):
+        for name in ("chronicle", "engine", "chronicle.config", "chronicle.server"):      # main() sets these
+            log = logging.getLogger(name)
+            self.addCleanup(log.setLevel, log.level)
         with mock.patch("chronicle_server.http_transport.make_server", side_effect=RuntimeError) as made, \
                 self.assertRaises(RuntimeError):
             cli.main(["--home", str(self.home), "serve", "--port", "0"])
