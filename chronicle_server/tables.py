@@ -58,7 +58,8 @@ class TableConnector:
         try:
             n = c.execute("SELECT count(*) FROM %s WHERE %s" % (quote(self.s["table"]), self.where), self.params).fetchone()[0]
             d = self.s["date_column"]
-            newest = day(c.execute("SELECT max(%s) FROM %s" % (quote(d), quote(self.s["table"]))).fetchone()[0]) if d else ""
+            newest = day(c.execute("SELECT max(%s) FROM %s WHERE %s" % (
+                quote(d), quote(self.s["table"]), self.where), self.params).fetchone()[0]) if d else ""
             return {"ok": True, "records": n, **({"as_of": newest} if newest else {})}
         finally:
             c.close()
@@ -72,13 +73,19 @@ class TableConnector:
         d = self.s["date_column"]
         if not d or not self.s["created_column"]:
             return set()
-        st = os.stat(self.s["path"])
-        if self._bulk_days[0] == (st.st_mtime_ns, st.st_size):
+        stamp = []
+        for p in (self.s["path"], str(self.s["path"]) + "-wal"):      # new rows wait in the -wal file first
+            try:
+                st = os.stat(p)
+                stamp.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamp.append(None)
+        if self._bulk_days[0] == stamp:
             return self._bulk_days[1]
         n = {}
         for (v,) in c.execute("SELECT %s FROM %s WHERE %s" % (quote(d), quote(self.s["table"]), self.where), self.params):
             n[day(v)] = n.get(day(v), 0) + 1
-        self._bulk_days = ((st.st_mtime_ns, st.st_size), {k for k, x in n.items() if x >= BULK})
+        self._bulk_days = (stamp, {k for k, x in n.items() if x >= BULK})
         return self._bulk_days[1]
 
     def _records(self, rows, bulk):

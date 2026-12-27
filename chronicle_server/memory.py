@@ -76,7 +76,7 @@ class Memory:
                 log.warning("source %s was not loaded: %s", s["name"], e)
         self.index = Index(settings.index_dir)
         self.recall = Recall(self.index, self.core.store, self.core.embedder, settings.recall, settings.sources)
-        self.lock, self.owners, self.owners_seq = threading.Lock(), set(), None
+        self.lock, self.owners, self.owners_seq, self.clients_seen = threading.Lock(), set(), None, None
         self._topology()
         self.write_lock, self.log_lock = threading.Lock(), threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="tool")
@@ -96,17 +96,22 @@ class Memory:
     def _topology(self):
         """Chronicle's own access rules, made from the client list. What is not listed is not readable."""
         with self.lock:
-            clients = self.clients.by_id
+            seen, clients = self.clients.version, self.clients.by_id
             named = {o for c in clients.values() for o in c["reads"] if o != "*"}
             everyone = self.owners | named | set(clients)
             agents = [{"id": o, "user": "owner", "reads": []} for o in sorted(everyone - set(clients))]
             agents += [{"id": c["id"], "user": "owner", "reads": sorted(everyone if "*" in c["reads"] else c["reads"])}
                        for c in clients.values()]
             access.configure_topology({"default_cross_agent_read": "deny", "users": ["owner"], "agents": agents})
+            self.clients_seen = seen
 
     def _notice_changes(self):
-        """The client list can change at any time, and so can the owners a client with "*" may read."""
-        changed = self.clients.refresh()
+        """The client list can change at any time, and so can the owners a client with "*" may read.
+
+        The transport reads the list before it lets anyone in, so what counts is whether the access
+        rules were made from this version of it, not whether this call is the one that saw it change."""
+        self.clients.refresh()
+        changed = self.clients.version != self.clients_seen
         c = self.core.store._conn()
         seq = c.execute("SELECT max(seq) FROM events").fetchone()[0]
         if seq != self.owners_seq:
@@ -253,6 +258,19 @@ class Memory:
         if self.settings.data["log"]["writes"]:
             self._log("writes.jsonl", {"at": now(), "client": client["id"], "tool": tool, "args": args, "result": result})
 
+    def _saved_by(self, event, table, owner, subject):
+        """The memory this event made or confirmed, by its own link to it: another memory can hold the same
+        words about someone else. A fact that contradicts a surer one is kept as a draft, and is found too."""
+        c = self.core.store._conn()
+        got = c.execute("SELECT payload FROM events WHERE event_id=?", (event,)).fetchone()
+        mark = json.loads(got[0]).get("source_event") if got else None
+        for x in self.core.store.get_dependents(mark) if mark else ():
+            b = self.core.store.get_belief(table, x["belief_id"])
+            if b and b["owner"] == owner and b["status"] in ("active", "draft") and (
+                    table == "facts" or b["subject"] == subject):
+                return b["belief_id"]
+        return None
+
     def t_memory_remember(self, client, a):
         attribute = "_".join(str(a.get("attribute") or "").lower().split())
         text, table = a["content"].strip(), "facts" if attribute else "notes"
@@ -264,12 +282,10 @@ class Memory:
         with self.write_lock:
             r = self._engine(client, "remember", args)
             if "error" not in r:
-                r.pop("event", None)
-                rows = self.core.store.query_beliefs(table, "owner=? AND status='active' AND %s=?" % (
-                    "value" if attribute else "body"), (client["id"], text), 1)
-                if not rows:
+                saved = self._saved_by(r.pop("event", None), table, client["id"], args.get("entity", "general"))
+                if not saved:
                     return {"error": "it was not saved: say what is true, in one sentence"}
-                r["belief_id"] = rows[0]["belief_id"]
+                r["belief_id"] = saved
                 self._wrote(client, "memory_remember", a, r)
         return r
 
@@ -351,7 +367,14 @@ class Memory:
     # -- upkeep
 
     def refresh(self, only=None, accept_shrink=False) -> dict:
-        return refresh(self.settings, self.index, self.hub, self.core.embedder, only=only, accept_shrink=accept_shrink)
+        return refresh(self.settings, self.index, self.hub, self.core.embedder, only=only, accept_shrink=accept_shrink,
+                       model_changed=self._model_changed)
+
+    def _model_changed(self, tag) -> None:
+        """Another model answers under the old name: the saved memories' vectors are of the old one too. They
+        lose its name, so those memories go by words until upkeep has given them a new vector."""
+        with self.core.store.transaction() as c:
+            c.execute("UPDATE memory_vectors SET model=? WHERE model=?", (tag + " (replaced)", tag))
 
     def _due(self) -> bool:
         minutes = self.settings.data["refresh_minutes"]

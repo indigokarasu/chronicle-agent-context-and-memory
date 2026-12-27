@@ -2,6 +2,7 @@
 
 It is also the smallest complete example of the interface (docs/connectors.md)."""
 import json
+from datetime import date, timedelta
 
 
 class Demo:
@@ -52,9 +53,10 @@ class Demo:
 
     def act(self, action, args):
         rows = self._rows()
+        newest = date.fromisoformat(max(r["at"] for r in rows))
         for r in rows:
-            if r["id"] == args["id"]:
-                r["title"] = args["to"]
+            if r["id"] == args["id"]:          # with a later date, so that changes() lists it again
+                r.update(title=args["to"], at=str(newest + timedelta(days=1)))
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(rows, f)
         return {"renamed": args["id"]}

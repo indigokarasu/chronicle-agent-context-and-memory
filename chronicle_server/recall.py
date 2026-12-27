@@ -78,7 +78,7 @@ class Recall:
         """saved facts, notes and episodes with their vectors, read again after any change"""
         c = self.store._conn()
         stamp = (tag, c.execute("SELECT max(seq) FROM events").fetchone()[0],
-                 *c.execute("SELECT count(*), max(rowid) FROM memory_vectors").fetchone()[:2])
+                 *c.execute("SELECT count(*), max(rowid), total(model=?) FROM memory_vectors", (tag,)).fetchone()[:3])
         with self.lock:
             if self.saved is not None and self.stamp == stamp:
                 return self.saved
@@ -134,9 +134,10 @@ class Recall:
                     "SELECT n, rid, type, title, body FROM docs WHERE source=? ORDER BY rid, n", (source,)):
                 if rid != at:
                     out.update(rows if rows and rule(*texts) else ())
-                    rows, texts, at = [], [rid, typ, title, ""], rid
+                    rows, texts, at = [], [rid, typ, title, "", ""], rid
                 rows.append(n)
-                texts[3] += " " + (body or "")
+                texts[3] += " " + (body or "")       # a long text is cut between words where it can be,
+                texts[4] += body or ""               # and inside a word where it cannot
             out.update(rows if rows and rule(*texts) else ())
         return out
 
@@ -204,7 +205,7 @@ class Recall:
         rare = max(weight, key=weight.get, default=None)
         cand = set()
         if exact:
-            cand = {r[0] for r in c.execute("SELECT rowid FROM words WHERE words MATCH ? LIMIT 20000", (exact,))
+            cand = {r[0] for r in c.execute("SELECT rowid FROM words WHERE words MATCH ?", (exact,))
                     if ix["src"].get(r[0]) in allowed and r[0] not in gone}
             if len(cand) > 600:
                 cand = set(sorted(cand, key=lambda n: (-(cos(n) or 0), -n))[:600])

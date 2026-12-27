@@ -55,8 +55,10 @@ def _fingerprint(files) -> dict:
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()}
 
 
-def check(make, options=None, name="connector_under_test") -> list:
-    """Every way the connector breaks the interface, as sentences. Empty when it conforms."""
+def check(make, options=None, name="connector_under_test", query=None) -> list:
+    """Every way the connector breaks the interface, as sentences. Empty when it conforms.
+
+    `query` is for a connector without `changes`: words that find a few of its records, to check those."""
     options, bad = dict(options or {}), []
     files = _files(options)
     folders = {p.parent for p in files}
@@ -136,6 +138,12 @@ def check(make, options=None, name="connector_under_test") -> list:
                     bad.append("changes() is not a full list, so its last page needs next")
                 elif impl.changes(end, 50).get("records"):
                     bad.append("changes() returned records again after nothing changed")
+        elif query:
+            records = valid(impl.search(query, 50, None), "search()")
+            if not records:
+                bad.append("search(%r) found nothing: give words that some of the records hold" % query)
+        else:
+            bad.append("it has no changes(), so its records were not checked: give a query that finds some (--query)")
         probe = next((r for r in records if re.search(r"\w{4,}", r.get("title") or "")), None)
         if probe:
             word = max(re.findall(r"\w+", probe["title"]), key=len)
@@ -151,7 +159,7 @@ def check(make, options=None, name="connector_under_test") -> list:
         for r in records[:10]:
             got = impl.get(r["id"])
             if not isinstance(got, dict) or got.get("id") != r["id"] or got.get("type") != r["type"]:
-                bad.append("get(%r) did not return the record changes() listed" % r["id"])
+                bad.append("get(%r) did not return the record as it was listed" % r["id"])
                 break
         if impl.get("no-such-record-0000") is not None:
             bad.append("get() of an unknown id must return None")
