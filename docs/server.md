@@ -209,7 +209,7 @@ the usual local ports. To name it, set `engine.embeddings` in `config.json`; tho
 are the ones in [Configuration](configuration.md):
 
 ```json
-"engine": {"embeddings": {"model": "nomic-embed-text", "base_url": "http://127.0.0.1:11434"}}
+"engine": {"embeddings": {"model": "nomic-embed-text", "base_url": "http://127.0.0.1:11434/v1"}}
 ```
 
 `close` in a result says whether it really matches. The number behind it, `close_meaning`,

@@ -5,6 +5,7 @@ All data is made up."""
 
 import io
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -524,6 +525,9 @@ class TestCommandLine(unittest.TestCase):
         self.cli("client", "off", "desk", code=2)
 
     def test_what_it_prints_for_other_programs(self):
+        for name in ("chronicle", "engine", "chronicle.config", "chronicle.server"):      # main() sets these for its own process
+            log = logging.getLogger(name)
+            self.addCleanup(log.setLevel, log.level)
         with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
             base = ["--home", str(self.home)]
             for args in (["init"], ["client", "add", "desk"], ["connect", "desk"], ["connect", "desk", "--stdio"],

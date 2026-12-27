@@ -258,7 +258,7 @@ def parser() -> argparse.ArgumentParser:
         p.set_defaults(fn=fn)
         return p
     p = add("init", c_init, "create the folder and its settings file")
-    p.add_argument("--embeddings", metavar="URL", help="an OpenAI-compatible embedding server on this machine or network")
+    p.add_argument("--embeddings", metavar="URL", help="an OpenAI-compatible embedding server on this machine or network, such as http://127.0.0.1:11434/v1")
     p = add("client", c_client, "add an agent, turn one on or off, give it a new token, or remove it")
     p.add_argument("what", choices=["add", "list", "on", "off", "rotate", "remove"])
     p.add_argument("name", nargs="?", default="")
