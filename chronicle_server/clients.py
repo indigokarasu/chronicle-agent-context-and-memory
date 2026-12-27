@@ -102,6 +102,7 @@ class Clients:
     def __init__(self, path: Path):
         self.path, self.lock = Path(path), threading.Lock()
         self.by_id, self.stamp, self.problem = {}, None, None
+        self.version = 0            # goes up with every change, whoever noticed it first
         self.refresh()
 
     def _stamp(self):
@@ -123,6 +124,7 @@ class Clients:
             except (SettingsError, OSError) as e:
                 self.by_id, self.problem = {}, str(e)
             self.stamp = stamp
+            self.version += self.by_id != was
             return self.by_id != was
 
     def by_token(self, header):

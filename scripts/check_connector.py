@@ -21,12 +21,13 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("connector", help="the connector's .py file")
     ap.add_argument("--options", default="{}", help="its options, as JSON")
+    ap.add_argument("--query", help="words that find a few records, for a connector without changes()")
     a = ap.parse_args(argv)
     try:
         options = json.loads(a.options)
     except ValueError as e:
         ap.error("--options is not valid JSON: %s" % e)
-    problems = check(lambda o: load(a.connector, o), options)
+    problems = check(lambda o: load(a.connector, o), options, query=a.query)
     for p in problems:
         print("- " + p)
     print("%s: %s" % (Path(a.connector).name, "%d problem(s)" % len(problems) if problems else "conforms to interface 1"))

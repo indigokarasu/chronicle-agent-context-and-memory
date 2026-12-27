@@ -34,7 +34,7 @@ RULES = [
         r"(?i)\bbearer\s+([A-Za-z0-9_\-.=+/]{20,})"), 1),
     ("API key or token", re.compile(
         r"(?i)(?:api[_ \-]?key|apikey|secret[_ \-]?key|client[_ \-]?secret|access[_ \-]?token|auth[_ \-]?token|refresh[_ \-]?token"
-        r"|bot[_ \-]?token|\btoken|\bsecret|[A-Z0-9_]+_(?:KEY|TOKEN|SECRET))[\"'`*]*\s*(?:is|=|:|=>)\s*[\"'`*]*"
+        r"|bot[_ \-]?token|\btoken|\bsecret|(?<![A-Z0-9_])[A-Z0-9_]+_(?:KEY|TOKEN|SECRET))[\"'`*]*\s*(?:is|=|:|=>)\s*[\"'`*]*"
         r"(?=[A-Za-z0-9_\-.+/=]*\d)(?=[A-Za-z0-9_\-.+/=]*[A-Za-z])([A-Za-z0-9_\-.+/=]{16,})"), 1),
     ("password", re.compile(r"(?i)://[^\s:/@]+:([^\s:/@]{3,})@"), 1),
     ("password", re.compile(
@@ -132,7 +132,7 @@ def _is_iban(s):
 
 def mask(text, hits=None):
     """The text with every secret replaced. `hits` (a dict) collects counts by kind."""
-    if not text or len(text) < 6:
+    if not text or len(text) < 4:                # the shortest code there is a rule for: "123#"
         return text
 
     def note(kind):
@@ -160,7 +160,7 @@ def mask_all(o, hits=None):
     if isinstance(o, str):
         return mask(o, hits)
     if isinstance(o, dict):
-        return {k: v if k in IDS else mask_all(v, hits) for k, v in o.items()}
+        return {k: v if k in IDS and not isinstance(v, (dict, list, tuple)) else mask_all(v, hits) for k, v in o.items()}
     if isinstance(o, (list, tuple)):
         return [mask_all(v, hits) for v in o]
     return o

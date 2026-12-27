@@ -13,7 +13,7 @@ from engine.connectors import ConnectorError, now
 from engine.embeddings import EmbeddingsUnavailable, embedder_model_tag, pack
 from engine.passages import split_passages
 
-from .index import RECIPE, embed_text, np
+from .index import RECIPE, Index, embed_text, np
 
 log = logging.getLogger("chronicle.server")
 PAGE = 500
@@ -39,6 +39,7 @@ def check_model(c, embedder, tag) -> bool:
     same = was is None or (len(was) == len(x) and float(was @ x) >= 0.98)
     if not same:
         c.execute("UPDATE docs SET vec=NULL, model=NULL WHERE model=?", (tag,))
+        Index.touch(c)                      # a running server still holds the old vectors
     if was is None or not same:
         c.execute("INSERT OR REPLACE INTO state VALUES(?,?)", ("probe:" + tag, pack(x.tolist()).hex()))
     c.commit()
@@ -113,11 +114,11 @@ def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
     n["records"] = c.execute("SELECT count(DISTINCT rid) FROM docs WHERE source=?", (name,)).fetchone()[0]
     n["seconds"] = round(time.time() - t, 1)
     if partial:
-        n["note"] = "read in part: nothing was taken out"
+        n["note"] = "read in part: records it did not list were kept"
     return n
 
 
-def vectors(c, index, embedder, budget=None) -> dict:
+def vectors(c, index, embedder, budget=None, model_changed=None) -> dict:
     """Give every row without a vector of the current model one, newest work saved as it goes."""
     tag, t, done = meaning_tag(embedder), time.time(), 0
     if not tag:
@@ -128,6 +129,8 @@ def vectors(c, index, embedder, budget=None) -> dict:
     try:
         if not check_model(c, embedder, tag):
             log.warning("the embedding model %s changed: every record gets a new vector", tag)
+            if model_changed:
+                model_changed(tag)
     except (EmbeddingsUnavailable, OSError, ValueError, IndexError):
         budget = 1e-9                                  # it does not answer: the count below still says what waits
         why = "the embedding model does not answer"
@@ -156,7 +159,7 @@ def vectors(c, index, embedder, budget=None) -> dict:
     return {"embedded": done, "waiting": left, **({"why": why} if why else {})}
 
 
-def refresh(settings, index, hub, embedder, *, only=None, accept_shrink=False) -> dict:
+def refresh(settings, index, hub, embedder, *, only=None, accept_shrink=False, model_changed=None) -> dict:
     """Every source, then the vectors, then newly proposed facts. One refresh at a time."""
     index.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     guard = sqlite3.connect(index.folder / "refresh.lock", timeout=0.1, isolation_level=None)
@@ -195,7 +198,7 @@ def refresh(settings, index, hub, embedder, *, only=None, accept_shrink=False) -
                     index.touch(c)
                     rep["sources"][name] = {"removed": True}
             c.commit()
-        rep["vectors"] = vectors(c, index, embedder)
+        rep["vectors"] = vectors(c, index, embedder, model_changed=model_changed)
         c.execute("INSERT OR REPLACE INTO state VALUES('refreshed', ?)", (now(),))
         c.commit()
     finally:

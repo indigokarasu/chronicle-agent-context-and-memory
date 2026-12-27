@@ -97,7 +97,7 @@ def c_serve(a):
             serve(Protocol(mem), a.client)
             return
         from .http_transport import make_server
-        listen = {**mem.settings.data["listen"], **({"port": a.port} if a.port else {})}
+        listen = {**mem.settings.data["listen"], **({"port": a.port} if a.port is not None else {})}
         srv = make_server(Protocol(mem), listen)
         signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
         mem.start_upkeep()

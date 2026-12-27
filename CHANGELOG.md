@@ -3,6 +3,33 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.13.1
+
+Fixes for the memory server and the connectors that 5.13.0 added. If you use either one, update. A Hermes install without connectors was not affected.
+
+**Access**
+
+- **Access you take away from an agent ends at once.** After an edit of `clients.json`, an agent could go on reading memories it was no longer allowed to read, in some cases until the server was restarted.
+- **A connector for named agents is open to those agents only.** With `read_acl` set to `owner_only`, the agent that started the session could read the connector too, named or not.
+- **A search index that was deleted and built again is loaded again.** A running server could mix up which source a record came from, and so return one from a source the agent may not read.
+- **A `hide` word at the edge of a passage still hides the record.** Long texts are cut into passages, and a word cut in two was missed.
+- **More secrets are hidden.** Codes shorter than six characters, such as `4821#`, and text nested inside an `id`, `ref` or `next` field were passed on as they were.
+
+**Fixes**
+
+- `memory_remember` returns the id of the memory it just saved. When the same words were saved about two people, it could return the other one, and a later correction would have changed that one.
+- A fact that contradicts a surer one is kept as a draft. The server said it was not saved.
+- Two stores in one folder no longer share one list of suggested facts. The list now has the store's name in its file name. Suggestions made under 5.13.0 are made again, also ones you rejected.
+- Hiding secrets in a very long word could take minutes. It now takes a fraction of a second.
+- When another embedding model answers under the old name, saved memories and running servers stop using the old vectors.
+- `memory_about` finds a name in the sources an agent may read, however often it appears in the others.
+- For a table source, the newest date skips excluded rows, and changes that SQLite still keeps in its `-wal` file are noticed.
+- `serve --port 0` picks a free port.
+
+**Changed**
+
+- `scripts/check_connector.py` checks a connector without `changes` too. Give it `--query` with words that find a few records.
+
 ## 5.13.0
 
 Chronicle now works with any agent, not only Hermes. Nothing changes for a Hermes install that doesn't use the new parts.

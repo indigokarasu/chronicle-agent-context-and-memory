@@ -519,7 +519,8 @@ def hub_for(core) -> ConnectorHub:
     def write_fact(who, fact):
         core.capture.append("asserted", fact_payload(fact, who), owner=who, actor="agent",
                             trust_level=INFERENCE_TRUST)
-    return ConnectorHub(os.path.join(os.path.dirname(core.store.db_path), "connector_proposals.db"), write_fact)
+    db = str(core.store.db_path)                # named after the store: two stores can share a folder
+    return ConnectorHub((db[:-3] if db.endswith(".db") else db) + ".connector_proposals.db", write_fact)
 
 
 def connector_tools(hub: ConnectorHub) -> list:
