@@ -3,6 +3,8 @@
 Section numbers (§) and the A- and I- tags on this page refer to the design specification
 that the code comments cite.
 
+The [memory server](server.md) runs this same core in a process of its own, without either plugin.
+
 Both plugins share a process-singleton `ChronicleCore` that owns:
 
 - **MemoryStore**: SQLite WAL mode, single-writer with thread-local connections
@@ -75,6 +77,9 @@ chronicle/             # installs to ~/.hermes/plugins/chronicle/
     sweeps.py          # Resumable, observably-bounded sweep pacing (§A9)
     retrieval.py       # Dual-tier + read-and-answer + promote-on-read (§18)
     federation.py      # Capability registry: reference, don't own (§14, I20)
+    connectors.py      # The connector interface, its limits, the proposal queue
+    conformance.py     # The test every connector runs
+    mask.py            # Hides secrets in text from connectors and the server
     forgetting.py      # Asymmetric decay + fidelity ladder + unlearning (§20)
     health.py          # Auditor + consistency sweep + self-heal (§21)
     learning.py        # Bounded learning loop, champion/challenger (§22, I19)
@@ -83,6 +88,7 @@ chronicle/             # installs to ~/.hermes/plugins/chronicle/
     embeddings.py      # Pluggable embedder + offline default (§24.4)
     tools.py           # Full agent tool surface (§23)
     errors.py          # Error codes (§32)
+  chronicle_server/    # the memory server for agents without Hermes (docs/server.md)
   dashboard/           # Hermes dashboard tab
     manifest.json      # tab registration
     plugin_api.py      # FastAPI routes: status, recent activity, extraction queue

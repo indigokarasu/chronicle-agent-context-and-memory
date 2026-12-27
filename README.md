@@ -4,7 +4,7 @@
 
 # Chronicle
 
-### Local-first memory for Hermes Agent that survives restarts, long chats, and context compression.
+### Local-first memory for Hermes and any other agent, that survives restarts, long chats, and context compression.
 
 [![CI](https://github.com/indigokarasu/chronicle-agent-context-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/indigokarasu/chronicle-agent-context-and-memory/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/indigokarasu/chronicle-agent-context-and-memory)](https://github.com/indigokarasu/chronicle-agent-context-and-memory/releases/latest)
@@ -12,7 +12,7 @@
 [![MIT License](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 [![No required services](https://img.shields.io/badge/required_services-none-6f42c1.svg)](#why-chronicle)
 
-Version: 5.12.4.
+Version: 5.13.0.
 
 Chronicle gives your Hermes agent durable long-term memory and safer working-memory
 compression in one install. Names, preferences, decisions, and prior work stay on
@@ -65,6 +65,23 @@ Start Hermes and try this small persistence test:
 > no required Python dependencies and no separate database setup step. Requires
 > Python 3.9 or newer.
 
+### Without Hermes
+
+Claude Code, Muse and any other agent that speaks MCP can use the same memory through the
+memory server, on your computer or on a server of your own. Several agents can share one
+memory, each with its own token and limits:
+
+```bash
+git clone https://github.com/indigokarasu/chronicle-agent-context-and-memory.git ~/chronicle-server
+cd ~/chronicle-server
+python3 -m chronicle_server init
+python3 -m chronicle_server client add claude --write --reads "*"
+python3 -m chronicle_server connect claude --stdio --format claude
+```
+
+The last line prints the command that adds it to Claude Code. [The guide](docs/server.md)
+covers the other agents and running it on a server.
+
 ## What you get
 
 Two Hermes plugin slots share one in-process core. Either slot can run without the
@@ -75,7 +92,7 @@ other, and under Hermes the capture and lifecycle hooks run automatically.
 | **Memory provider** (`ChronicleMemoryProvider`) | Durably captures conversation history and retrieves relevant facts, episodes, and raw turns across sessions. Memory about the user comes only from the user's own words. | `chronicle_remember`, `chronicle_search`, `chronicle_answer`, `chronicle_ask_about`, `chronicle_explain`, `chronicle_correct`, `chronicle_forget`, and about thirty more for history, provenance, access control, identity review, goals and diagnostics; the full list is in `engine/tools.py` |
 | **Context engine** (`ChronicleContextEngine`, optional) | Replaces the default compressor with memory-aware compaction that makes spans durable before eviction. Nothing is lost: every folded message is archived first and can be restored byte for byte. | `chronicle_pin_context`, `chronicle_focus`, `chronicle_context_status`, `chronicle_expand` |
 
-Maintenance runs on those same hooks, not on cron: there is no daemon to run.
+Maintenance runs on those same hooks, not on cron: under Hermes there is no daemon to run.
 
 ## How it compares
 
@@ -115,8 +132,8 @@ own install steps.
 | [Finch](https://github.com/indigokarasu/finch) | Mines past sessions for corrections, breakthroughs and standing rules; findings about the user go to Chronicle, and it keeps `MEMORY.md` short |
 | [UserContext](https://github.com/indigokarasu/UserContext) | A short daily block in `USER.md`: where the user is, the theme of the week, and yesterday, today and tomorrow |
 
-[How a skill hands data to Chronicle](docs/skills.md), and how to declare a
-federated database.
+[How a skill hands data to Chronicle](docs/skills.md), and
+[how to write a connector](docs/connectors.md) for a store of your own.
 
 ## Go deeper
 
@@ -125,6 +142,7 @@ federated database.
 | **[Configuration](docs/configuration.md)**<br>Every key and its default, profiles and multi-bot setups, the config audit | **[Compaction](docs/compaction.md)**<br>What a compaction keeps, what it folds, and what it leaves in their place |
 | **[Operations](docs/operations.md)**<br>Check that it works, back up, move memories to a new machine, embeddings, the dashboard | **[Recall](docs/recall.md)**<br>What goes into a turn unasked, and the gate that decides |
 | **[Security](docs/security.md)**<br>Where memory is allowed to go; nothing is encrypted at rest | **[Maintenance](docs/maintenance.md)**<br>Six hook-driven jobs, identity adjudication, speaker attribution |
+| **[Memory server](docs/server.md)**<br>Use Chronicle from Claude Code, Muse or any MCP agent, on your computer or a server | **[Connectors](docs/connectors.md)**<br>One interface for every store Chronicle reads, and the test for it |
 | **[Skills and federation](docs/skills.md)**<br>How a companion skill hands data to Chronicle | **[Architecture](docs/architecture.md)**<br>The core, project structure, programmatic use, development |
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md).
