@@ -299,7 +299,7 @@ def again(text, seen):
             run = re.search(r"\d*\Z", m.string[max(0, m.start() - 20):m.start()])[0] + m[0] + re.match(r"\d*", m.string[m.end():m.end() + 20])[0]
             if m[0] != v and run.isdigit() and len(m[0]) < len(run) <= 11:
                 return m[0]                             # the first digits of a phone number
-            if re.fullmatch(r"\d{1,2}([ .\-])\d{1,2}\1\d{4}", m[0]) or (kind.startswith("bank") and _OWNER.search(m.string[max(0, m.start() - 70):m.start()])):
+            if re.fullmatch(r"(?:[0-2]?\d|3[01])([ .\-])(?:[0-2]?\d|3[01])\1(?:19|20)\d\d", m[0]) or (kind.startswith("bank") and _OWNER.search(m.string[max(0, m.start() - 70):m.start()])):
                 return m[0]                             # a day, a member's number
             return "«hidden: %s»" % kind
         text = re.sub(what, hide, text, flags=re.I)
