@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -14,12 +15,12 @@ from engine import access
 from engine.connectors import ConnectorError, connector_tools, load, now
 from engine.core import ChronicleCore
 from engine.embeddings import VECTOR_TABLES, HashingEmbedder, is_usable_model_tag, split_model_tag
-from engine.mask import mask_all, use_companies
+from engine.mask import mask_all, use_companies, use_readable
 
 from . import __version__
 from . import known
 from .clients import Clients, hidden
-from .index import Index
+from .index import Index, np
 from .recall import Recall
 from .settings import Settings, SettingsError
 from .sync import refresh
@@ -37,7 +38,10 @@ TOOLS = [   # name, description, properties, required, read-only
     ("memory_search", "Search the shared memory: saved facts and notes, and the connected sources this client may read. "
      "One list, best first; each result has its source, date and score, and close says whether it really matches. When "
      "close_match is false, treat the answer as not known. A question or a few keywords both work; source limits it to "
-     "one source." + SOONER,
+     "one source. For the latest or the coming one of something, say so in the query (\"last dentist visit\", \"next "
+     "flight\", \"what is coming up\"): sources with dates then answer in the order of the date. For a day, write its date as 2027-01-05, not "
+     "\"Tuesday\", \"tomorrow\" or \"January 5\". Use it for any question whose answer "
+     "may depend on this person, also when they don't mention a memory." + SOONER,
      {"query": S, "limit": N, "source": S}, ["query"], True),
     ("memory_answer", "The few passages most likely to answer one specific question, for you to read: it does not write "
      "the answer. found is false when nothing in the memory is close. found: true can still mean that none of them says it.", {"query": S}, ["query"], True),
@@ -83,7 +87,8 @@ class Memory:
         for s in settings.sources:
             try:
                 if "connector" in s:
-                    self.hub.add(s["name"], load(s["connector"], s["options"]), propose=s["propose"], actions=s["actions"])
+                    h = self.hub.add(s["name"], load(s["connector"], s["options"]), propose=s["propose"], actions=s["actions"])
+                    settings.suggested(s["name"], h.suggest)
                 else:
                     self.hub.add(s["name"], TableConnector(s))
             except Exception as e:              # one bad source must not take the memory down
@@ -93,6 +98,7 @@ class Memory:
         self.lock, self.owners, self.owners_seq, self.clients_seen = threading.Lock(), set(), None, None
         self._topology()
         self.write_lock, self.log_lock = threading.Lock(), threading.Lock()
+        self.bookmarks = {}                     # {(client, source): {what the client got: the connector's own}}
         self.pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="tool")
         self.ro_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="readonly",
                                           initializer=self._readonly_thread)
@@ -162,7 +168,7 @@ class Memory:
 
     def _misnamed(self, client) -> list:
         """Sources that a hide rule names and that do not exist: such a rule would hide nothing."""
-        return sorted(set(client["hide"] or {}) - {"*", "memory"} - {s["name"] for s in self.settings.sources})
+        return sorted(set(client["hide"] or {}) - {"*", "memory"} - {s["name"] for s in self.settings.sources} - set(self.settings.off))
 
     @staticmethod
     def _hide(client):
@@ -361,7 +367,7 @@ class Memory:
             "reason": "%s (by %s)" % (a.get("reason") or "retracted", client["id"])})
 
     def t_memory_status(self, client, a):
-        e, state = self.core.embedding_status(), {}
+        state = {}
         if self.index.exists():
             with self.index.reader() as c:
                 state = self.index.state(c)
@@ -369,7 +375,26 @@ class Memory:
                 "may_read": {"memories_of": sorted({client["id"], *client["reads"]}), "sources": self.sources_of(client)},
                 "refreshed": {n: state["refreshed:" + n] for n in self.sources_of(client) if "refreshed:" + n in state},
                 "newest": {n: state["as_of:" + n] for n in self.sources_of(client) if "as_of:" + n in state},
-                "meaning_search": "ok" if e.get("mode") == "local_model" else e.get("mode"), "version": __version__}
+                "meaning_search": self.meaning(), "version": __version__}
+
+    def meaning(self) -> str:
+        """"ok" when memory_search goes by meaning. That takes numpy as well as a model."""
+        mode = self.core.embedding_status().get("mode")
+        return mode if mode != "local_model" else "ok" if np is not None else "numpy is missing: search goes by words"
+
+    def _bookmark(self, client, name, own) -> str:
+        """A connector's `next` can be the id of a record that this client may not see. It gets a random word for it,
+        the same one for the same place."""
+        with self.lock:
+            mine = self.bookmarks.setdefault((client["id"], name), {})
+            for word, x in mine.items():
+                if x == own:
+                    return word
+            if len(mine) >= 500:
+                del mine[next(iter(mine))]
+            word = "".join(secrets.choice("bcdfghjkmnpqrstvwxz") for _ in range(20))      # letters: nothing that looks like a private number
+            mine[word] = own
+            return word
 
     def t_connector_read(self, client, a):
         a = dict(a)
@@ -379,6 +404,11 @@ class Memory:
         gone, limit = hidden(client, name), _limit(a.get("limit"), 20)
         if gone and method == "search":
             a["limit"] = 100                              # the hidden ones must not use up a short list
+        if gone and a.get("since"):
+            with self.lock:
+                a["since"] = self.bookmarks.get((client["id"], name), {}).get(a["since"])
+            if not a["since"]:
+                return {"error": "this place in the list is not known any more: start again without since"}
         r = self.hub.read(self._may(client), name, method, **a)
         if gone:
             def drop(x):
@@ -388,6 +418,8 @@ class Memory:
             if "records" in r and isinstance(r["records"], list):
                 r["records"] = [x for x in r["records"] if not drop(x)][:limit if method == "search" else None]
                 r.update({"deleted": [x for x in r["deleted"] if not gone(x)]} if "deleted" in r else {})
+            if r.get("next"):
+                r["next"] = self._bookmark(client, name, r["next"])
         return r
 
     def t_connector_review(self, client, a):
@@ -409,8 +441,9 @@ class Memory:
     # -- upkeep
 
     def _use_mine(self) -> None:
-        """What the owner told the masking: numbers to hide, and local companies."""
+        """What the owner told the masking: numbers to hide, local companies, and kinds of numbers to show."""
         use_companies(**self.settings.data["companies"])
+        use_readable(self.settings.data["readable"])
         known.use(self.settings.home, self.settings.hidden_key)
 
     def refresh(self, only=None, accept_shrink=False) -> dict:

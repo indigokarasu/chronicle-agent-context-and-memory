@@ -94,6 +94,12 @@ class TestExistingMemory(unittest.TestCase):
         self.assertEqual(self.config()["engine"]["embeddings"],
                          {"model": "nomic-embed-text:latest", "dimensions": 768, "task_prefixes": True, "base_url": URL})
 
+    def test_a_model_with_words_of_its_own_gets_them(self):
+        seen = {("embeddinggemma", True, 768): 3}
+        self.assertEqual(existing.embeddings_for(seen, probe=emb.StaticProbe({}))[0]["task_prefixes"], "embeddinggemma")
+        self.assertIs(existing.embeddings_for({("embeddinggemma", False, 768): 3}, probe=emb.StaticProbe({}))[0]["task_prefixes"], False)
+        self.assertIs(existing.embeddings_for({("nomic-embed-text", True, 768): 3}, probe=emb.StaticProbe({}))[0]["task_prefixes"], True)
+
     def test_no_other_model_takes_its_place(self):
         other = {URL: {"models": ["mxbai-embed-large"], "dimensions": 1024}}
         self.assertIn("search goes by words until it does", self.use(servers=other))

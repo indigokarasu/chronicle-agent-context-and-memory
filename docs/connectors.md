@@ -32,6 +32,7 @@ Chronicle's own tests run it from this page.
 import re
 import sqlite3
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 
 
@@ -54,7 +55,8 @@ class Letters:
     @staticmethod
     def _record(row):
         number, subject, note, sent, changed, box, thread = row
-        record = {"id": str(number), "type": "letter", "title": subject, "text": note,
+        day = date.fromisoformat(sent[:10]).strftime("Sent on %A %Y-%m-%d.\n") if sent else ""
+        record = {"id": str(number), "type": "letter", "title": subject, "text": day + (note or ""),
                   "when": sent, "updated": changed, "source_ref": box, "group": thread}
         return {k: v for k, v in record.items() if v}
 
@@ -62,11 +64,14 @@ class Letters:
         return {"interface": 1, "name": "letters", "version": "1.0", "title": "Letters",
                 "about": "Letters sent and received, one record per letter.",
                 "record_types": ["letter"],
-                "supports": ["describe", "health", "get", "search", "changes"]}
+                "supports": ["describe", "health", "get", "search", "changes"],
+                "suggest": {"by_date": True}}
 
     def health(self):
         rows = self._rows()
-        return {"ok": True, "records": len(rows), "as_of": max((r[4] for r in rows), default="")}
+        first = min((r[3] for r in rows if r[3]), default=None)
+        return {"ok": True, "records": len(rows), "as_of": max((r[4] for r in rows), default=""),
+                "coverage": {"without_text": sum(not r[2] for r in rows), **({"from": first} if first else {})}}
 
     def get(self, id):
         rows = self._rows("CAST(id AS TEXT) = ?", (id,))
@@ -121,10 +126,32 @@ each call. Nobody can check that for you.
 every type that your records have. With `act`, add
 `"actions": [{"name": "send", "description": "Send a letter.", "args": {"id": "which letter"}}]`.
 
+It may also say how your records are best searched, under `suggest`. Whoever installs your connector
+then gets that without any setup. What they write in their own config comes first.
+
+| `suggest` | What it does |
+|---|---|
+| `by_date` | "When was the last ..." gets past records newest first, and "when is the next ..." gets coming records soonest first |
+| `cards` | looking up a name shows the record with that very name first |
+| `one_per_title` | records with the same title count as one result |
+| `demote` | a pattern for records that should rank lower, such as newsletters |
+| `passages` | how many passages to keep of one record, 1 to 1000 |
+| `min_keep` | how much smaller the source may get before a refresh refuses it, 0 to 1 |
+| `stale_days` | a refresh reports the source when its newest record is older than this many days |
+
+Name only what differs from the usual. `by_date` is right for things that happen on a day, such as
+letters, calls, visits or events. A suggestion that is not valid is dropped, and the log names it.
+
 **`health`** returns `ok`, and may add `records`, `detail` (a sentence for a person) and `as_of`.
 `as_of` is the date of the newest thing your store holds. Take it from the data, never from the
 clock or the date of the file. A feed that stopped months ago still lists its old records without
 an error, and `as_of` is how anyone can tell. The test requires it.
+
+`health` can also say how complete your store is, under `coverage`, because a feed can lose a part of its
+data while everything else looks fine. `from` is the first day it has records of. The rest are whole numbers:
+`cut` (records that lost a part of their text), `without_text`, `unnamed` (a number or an address where a name
+should be) and `left_out` (what the options keep out). Give only what applies.
+`python3 -m chronicle_server check` prints it as one line, such as `letters, 1204 records, from 2015-05-20, 3 cut`.
 
 **`get`** must find every record that `changes` lists, by its `id`, and return `None` for an id it
 does not know.
@@ -157,7 +184,8 @@ or that has a secret in it, is dropped and the record stays.
 What you put in a record decides what can be found:
 
 - **Search reads `title` and `text` only.** `when` helps to rank newer things a little higher, but a
-  date, a sender or a folder that someone may search for has to be in the text as well.
+  date, a sender or a folder that someone may search for has to be in the text as well. Write a day with
+  its weekday and a time the way a person says it: `Tuesday 2027-01-05, 9:00 AM`.
 - **Make a record the size of an answer.** One chat message says too little to be found by its
   meaning. A day of one chat works well, and so does one mail or one note.
 - **Stay under about 30,000 characters.** Chronicle keeps the first 48 passages of a record, each up to
@@ -182,14 +210,16 @@ What you put in a record decides what can be found:
 
 `next` is any text that you choose. While `more` is true, Chronicle passes it back as `since` to
 get the next page, so it must be there and must differ from the `since` that you were given. A
-page holds at most `limit` records. The server asks for 500, and the test for 2.
+page holds at most `limit` records. The server asks for 500, and the test for 2 at first and then for 500. So let
+`next` name a place in the list, not a page number.
 
 There are two ways to do it.
 
 **List everything.** Return every record each time and add `"full": True`. Chronicle works out what
 is new, what changed, and what is gone. Records that did not change cost almost nothing: they are
 compared and skipped. This is the way to choose unless your store is very large or very slow. The
-example does it.
+example does it. The `next` of a full list only leads to its next page. Chronicle does not keep it after the last
+page, and the next refresh begins with `since=None`. If your service gives you a bookmark for later, keep it in memory yourself.
 
 **List what changed.** Return only what changed after `since`. The `next` of the last page is kept
 and comes back as `since` at the next refresh, even weeks later, so the last page must have one. If
@@ -263,8 +293,8 @@ sources. What a source no longer lists does not come back.
 
 **Take a list of what to leave out.** If your store has folders, people, calendars or labels that
 someone may want to keep from their agents, read their names from `options`. Leave those records out
-of every method, `get` and `search` included. Refuse an option that you do not know: with a misspelt
-`skip`, the private folder would go in. Nobody can check these for you.
+of every method, `get` and `search` included. Refuse an option that you do not know with a `ValueError`: with a
+misspelt `skip`, the private folder would go in. Nobody can check for you that what you skip stays out.
 
 When someone adds a name to that list, a full list takes the records out at the next refresh. More than
 a tenth at once needs `--accept-shrink`. If you list only what changed, name them in `deleted`, or
@@ -326,7 +356,8 @@ It lists every problem, or says that the connector conforms. It checks that:
 
 - `describe` is complete and names the methods that are there, and `health` is ok and has `as_of`;
 - every record is valid, has no unknown fields, and none is listed twice;
-- paging two at a time comes to an end, and a list of changes that is finished stays finished;
+- paging comes to an end, two records at a time for the first pages and then 500, and a list of changes that is finished
+  stays finished;
 - `get` returns the first ten records by their id, and `None` for an unknown one;
 - `search` finds a record by a word of its title, and keeps to the limit and the type;
 - odd characters in a query do no harm;
@@ -336,19 +367,36 @@ It lists every problem, or says that the connector conforms. It checks that:
 It cannot check what your options leave out, or that a deletion arrives. Test those yourself. If you
 have no `changes`, add `--query "pottery"` with words that find a few of your records.
 
+Below that it may give advice, one line each. A connector conforms without following it. It says when
+an option you don't know is accepted, when `suggest` or `coverage` is missing or has something wrong in it, when no option
+seems to leave anything out, and when a record's day is not in its text:
+
+```
+  advice: health() has no coverage: from which day on it has records, and how many are cut or have no text
+```
+
 From a test of your own, in any repository:
 
 ```python
 import sys
 sys.path.insert(0, "/path/to/chronicle-agent-context-and-memory")
-from engine.conformance import check
+from engine.conformance import advice, check
 
 assert check(my_connector.connector, {"db": made_up_db}) == []
+print(advice(my_connector.connector, {"db": made_up_db}))
 ```
 
 ## Use it
 
-In the memory server, add it to `sources` in `config.json`, and start the server again:
+In the memory server, look at it first. This writes nothing:
+
+```bash
+python3 -m chronicle_server source try letters --connector /path/to/letters_connector.py \
+  --options '{"db": "/path/to/letters.db", "skip_boxes": ["private"]}'
+```
+
+It shows the health, how many records there are of each type, and the newest three. Then put `add` in place of `try`,
+and start the server again. That writes this into `sources` in `config.json`, which you can also do by hand:
 
 ```json
 {"name": "letters", "connector": "/path/to/letters_connector.py",
@@ -397,7 +445,8 @@ version 1:
   [changelog](../CHANGELOG.md) on how to move.
 
 To use something that a later Chronicle adds, say in your own README which version it needs. Older
-ones ignore a record field that they do not know.
+ones ignore a record field that they do not know. They also ignore `suggest` and `coverage`, which came after
+5.17.0, so you can give both without asking for a newer version.
 
 How the index works inside (the size of a passage, the ranking, the patterns for secrets) is not part
 of the interface and can change in any release. A source that lists everything follows at the next

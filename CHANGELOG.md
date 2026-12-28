@@ -3,6 +3,53 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.18.0
+
+Ask when something last happened or when it comes next, and you get the right date from every source that has dates. Chronicle also hides more private numbers, including some without a label. All of this is in the memory server. A Hermes install with nothing connected works as before.
+
+**Added**
+
+- "When is my next dentist visit?" and "What is coming up?" now put what lies ahead first, soonest first. Such a question often used to bring up an event from years ago. When nothing ahead matches, the answer says so.
+- "Last" and "next" work for connectors as well as for tables. A connector says that its records go by date, or you set `by_date` for the source.
+- In Claude Code, Claude has the memory from the first message. The plugin's tools used to be still loading when a session began, so Claude couldn't look.
+- You can connect a source by asking for it. Say "Connect my calendar to the memory" in Claude Code. Claude tells you what it would read, asks what to leave out, shows you a few records, and adds the source after your yes. It works for messages, mail, calls, voicemails, notes, WhatsApp, AI chats and a calendar.
+- You can also connect a source with one command and no longer have to edit `config.json` for that. `python3 -m chronicle_server source try` shows what a connector would read and writes nothing. `source add` connects it, and `source off` turns it off again.
+- `connect NAME --format` now also prints what Codex, Gemini CLI and Grok Build (formerly Cursor) need. The one for Grok Build has not been tried.
+- Search can be fitted to an embedding model other than nomic-embed-text. `task_prefixes` can use the words that EmbeddingGemma wants, and `scale`, `shift` and `close_memory` under `recall` fit the ranking to another model. All are optional, and `docs/server.md` shows how to use them.
+- You can keep passport numbers readable. Chronicle hides them unless you put `"readable": ["passport"]` in `config.json`. Your agents can then look yours up, for example to fill in a form. Other private numbers stay hidden, even beside the word "passport". `docs/server.md` says more.
+- For connector authors: with `suggest`, a connector can say how it is best searched, and with `coverage`, how much of its data is cut or has no text. Both are optional, and older versions ignore them. `scripts/check_connector.py` now also gives advice, which doesn't count as a problem.
+
+**Changed**
+
+- Something still to come is no longer called the last one. With an appointment next month, "When was my last appointment?" could show that one first.
+- A newsletter no longer comes up as the last or the next one when a real record matches as well. This applies to sources with a `demote` pattern. You still get the newsletter when you ask for it by name.
+- A question may start with "last", as in "last email from Pat". It used to need "my last" or "the last".
+- The server now tells every agent to search by itself when an answer may depend on you, even if you don't mention the memory.
+- `check` shows how complete a source is, when its connector says so.
+- `check` and `memory_status` tell you when numpy is missing. Search then goes by words even if you have an embedding model, and both commands used to say that all was well.
+- Searches are faster for an agent with a `hide` list. Every search used to read all records again to find the hidden ones. Now that happens once after each refresh, and the same records are hidden as before.
+- More loan numbers are hidden: the 18-digit "MIN" on mortgage papers, a loan number in the row under a form's headings, and a loan number of only five digits. The number of a loan application or of a loan officer stays readable.
+- Some private numbers are hidden without a clear label, because of what stands beside them. That covers a bank account in a table with "(ACH)" or "(Wire)", "Checking account X-" with its number, the account at some brokers, a driver's license after "DL" or a few words after its label, and a Social Security number that lost a digit.
+
+**Fixed**
+
+- An income tax notice in a file named "property tax" no longer shows its account number. 5.17.0 took it for the number at a property tax office, which stays readable.
+- A booking, member or phone number near the word "passport" is readable. It was often hidden as if it were the passport number.
+- A receipt number stays readable when a table repeats it under "Account no."
+- An open session no longer undoes a change to your sources. Once an hour it could take a source you had just added out of the search, bring back one you had turned off, or replace the embeddings after you had chosen another model.
+- A small memory without an embedding model finds words that are in many of its records. With only a small calendar connected, a search for a class that happens every week found nothing.
+- `demote` works for a long record as a whole. It looked only at the passage that was found, so a long newsletter was not ranked lower when the words stood far down.
+- "When did I last text Pat?" no longer brings up a later chat with someone else. A word that is in no record, here "text", took too much weight from the name.
+- `scripts/check_connector.py` no longer calls a long list endless. It said so about any connector with more than about 4,000 records, or with many records in a row that suggest no fact.
+
+**When you update**
+
+You don't have to set anything. The next refresh reads all connected records again, once, and makes new embeddings only for the text that changed. You can search while it runs. The new versions of the connectors change most of their texts, so those are embedded once more when you update the connectors too.
+
+If you use EmbeddingGemma with a copy of Chronicle that you changed yourself, so that it puts words in front of each text, set `"task_prefixes": "embeddinggemma"` before the first start. Otherwise every text is embedded again.
+
+A private number can still show when nothing near it says what it is. Put such a number on your list with `hide add` to hide it everywhere.
+
 ## 5.17.0
 
 You can now give Chronicle a private number of your own, such as a bank account number, and it hides that number everywhere. Until now a number showed when nothing near it said what it was. This is in the memory server. A Hermes install with nothing connected works as before.

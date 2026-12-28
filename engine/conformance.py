@@ -3,6 +3,7 @@ Chronicle — the test every connector has to pass (engine/connectors.py, interf
 
     from engine.conformance import check
     problems = check(make, options)        # [] when the connector conforms
+    hints = advice(make, options)          # what would make it better; a connector conforms without it
 
 `make` is the connector's own `connector` function. Run it on made-up data: it reads
 everything the connector has. `scripts/check_connector.py` runs the same check from a
@@ -12,6 +13,9 @@ What it asks: the description is complete and true; every record is valid and ca
 back by its id; search finds a record by its own words and keeps to the limit; paging
 ends, repeats nothing, and a finished list of changes stays finished; proposed facts name
 a record that exists; actions are declared; and reading changes no file.
+
+What `advice` looks at is optional, or cannot be told for certain from outside: a misspelt option,
+`suggest`, `coverage`, a way to leave things out, and dates that a search can find.
 """
 
 from __future__ import annotations
@@ -20,11 +24,14 @@ import hashlib
 import json
 import os
 import re
+from datetime import date
 from pathlib import Path
 
-from .connectors import METHODS, ConnectorError, Hosted, clean_fact, clean_record
+from .connectors import METHODS, ConnectorError, Hosted, clean_fact, clean_record, split_coverage, split_suggest
 
-MAX_PAGES = 2000
+SMALL_PAGES = 20                    # two records at a time, where mistakes in paging show; then as many as the server asks for
+MAX_PAGES = 5000
+LEAVES_OUT = re.compile(r"""["'](?:skip|exclude|leave|leave_out|without|only|ignore|hide|drop|omit)(?:_\w+)?["']""")
 
 
 def _files(options) -> list:
@@ -102,15 +109,21 @@ def check(make, options=None, name="connector_under_test", query=None) -> list:
         return good
 
     def walk(method, key):
-        """Every item of a paged method, two at a time, and the point it ended at."""
-        items, since, pages, full = [], None, 0, False
+        """Every item of a paged method, and the point it ended at. A long list ends, however long it is. One that
+        names nothing new for several pages does not. An empty page is no sign of that: a store can hold a hundred things
+        in a row that suggest no fact."""
+        items, since, pages, full, seen, stale = [], None, 0, False, set(), 0
         while True:
-            r = getattr(impl, method)(since, 2)
+            limit = 2 if pages < SMALL_PAGES else 500
+            r = getattr(impl, method)(since, limit)
             if not isinstance(r, dict) or not isinstance(r.get(key), list):
                 bad.append("%s() did not return an object with %s" % (method, key))
                 return items, None, full
-            if len(r[key]) > 2:
-                bad.append("%s() returned %d items for a limit of 2" % (method, len(r[key])))
+            if len(r[key]) > limit:
+                bad.append("%s() returned %d items for a limit of %d" % (method, len(r[key]), limit))
+            before = len(seen)
+            seen.update(str(x.get("id")) if key == "records" and isinstance(x, dict) else json.dumps(x, sort_keys=True, default=str) for x in r[key])
+            stale = stale + 1 if r[key] and len(seen) == before else 0
             items, full, pages = items + r[key], bool(r.get("full")), pages + 1
             nxt = r.get("next")
             if nxt is not None and not isinstance(nxt, str):
@@ -118,7 +131,7 @@ def check(make, options=None, name="connector_under_test", query=None) -> list:
                 return items, None, full
             if not r.get("more"):
                 return items, nxt, full
-            if not nxt or nxt == since or pages > MAX_PAGES:
+            if not nxt or nxt == since or stale >= 5 or pages > MAX_PAGES:
                 bad.append("%s() never ends: more is true but next does not move on" % method)
                 return items, None, full
             since = nxt
@@ -189,3 +202,52 @@ def check(make, options=None, name="connector_under_test", query=None) -> list:
         if new:
             bad.append("reading created files beside the data: %s" % ", ".join(sorted(new)))
     return list(dict.fromkeys(bad))
+
+
+def advice(make, options=None) -> list:
+    """What would make the connector better, as sentences. None of it is needed to conform."""
+    options, out = dict(options or {}), []
+    try:
+        impl = make(dict(options))
+        told, health = impl.describe(), impl.health()
+    except Exception:
+        return []                                            # `check` says what is wrong
+    try:
+        make({**options, "no_such_option": True}).describe()
+        out.append("an option it does not know is accepted: with a misspelt name, what should stay out goes in. Raise a ValueError")
+    except ValueError:
+        pass
+    except Exception as e:
+        out.append("an option it does not know ends in %s: raise a ValueError that names the option" % type(e).__name__)
+    if not told.get("suggest"):
+        out.append("describe() has no suggest: how its records are best searched, such as {\"by_date\": True}")
+    out += split_suggest(told.get("suggest"))[1]
+    if not (health or {}).get("coverage"):
+        out.append("health() has no coverage: from which day on it has records, and how many are cut or have no text")
+    out += split_coverage((health or {}).get("coverage"))[1]
+    code = ""                                                # an option can be read in a class that several connectors share
+    for f in sorted({f.__code__.co_filename for c in type(impl).__mro__ for f in vars(c).values() if hasattr(f, "__code__")}):
+        try:
+            code += Path(f).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+    if code and not LEAVES_OUT.search(code):
+        out.append("no option seems to leave anything out: someone may want to keep a folder, a person or a label from their agents")
+    out += _days_in_words(impl) if "changes" in told.get("supports", ()) else []
+    return list(dict.fromkeys(out))
+
+
+def _days_in_words(impl) -> list:
+    """Search reads the title and the text only, so a day that stands in `when` alone cannot be asked for."""
+    try:
+        rows = [r for r in impl.changes(None, 50)["records"] if isinstance(r, dict) and r.get("when")][:50]
+        bare = 0
+        for r in rows:
+            day, said = str(r["when"])[:10], "%s %s" % (r.get("title") or "", r.get("text") or "")
+            bare += day not in said or date.fromisoformat(day).strftime("%A") not in said
+    except Exception:
+        return []
+    if not bare:
+        return []
+    return ["%d of the first %d records with a `when` do not have that day in their text with its weekday, such as \"Tuesday "
+            "2027-01-05\": a question about the day does not find them" % (bare, len(rows))]

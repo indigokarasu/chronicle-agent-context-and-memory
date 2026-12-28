@@ -604,11 +604,36 @@ def normalize_overflow(value) -> str:
     return v if v in _OVERFLOW_MODES else "truncate"
 
 
+# The words a model was trained to see in front of a question and in front of a document. The name is what
+# `embeddings.task_prefixes` takes. EmbeddingGemma has a place for the document's title:
+# https://ai.google.dev/gemma/docs/embeddinggemma/model_card
+TASK_WORDS = {"nomic": ("search_query: ", "search_document: "),
+              "embeddinggemma": ("task: search result | query: ", "title: none | text: ")}
+
+
+def task_words(task_prefixes_config: str | bool | None) -> str:
+    """Whose words are used when prefixes are on: a name in TASK_WORDS, nomic's unless the config names another."""
+    return task_prefixes_config if isinstance(task_prefixes_config, str) and task_prefixes_config in TASK_WORDS else "nomic"
+
+
+def as_query(words: str, text: str | None) -> str:
+    return TASK_WORDS[words][0] + (text or "")
+
+
+def as_document(words: str, text: str | None) -> str:
+    """`text` with the words for a document in front, unless the caller gave it its title in that form already."""
+    text, before = text or "", TASK_WORDS[words][1]
+    if before.startswith("title: ") and text.startswith("title: ") and " | text: " in text:
+        return text
+    return before + text
+
+
 def should_use_task_prefixes(model: str, task_prefixes_config: str | bool | None) -> bool:
     """Determine whether to prepend task prefixes based on config and model name.
 
     Config "auto" (default): enabled iff model name contains "nomic".
-    Config True: always enabled.
+    Config True: always enabled, with nomic's words.
+    Config "embeddinggemma" (a name in TASK_WORDS): always enabled, with that model's words.
     Config False: always disabled.
     Hashing mode never uses prefixes.
     """
@@ -1063,6 +1088,7 @@ class OpenAICompatEmbedder:
         self.overflow = normalize_overflow(overflow)
         # Determine if task prefixes should be used (only for real embedders)
         self.use_task_prefixes = should_use_task_prefixes(model, task_prefixes)
+        self.task_words = task_words(task_prefixes)
         # Circuit breaker: see _circuit_trip.
         self.circuit_cooldown = max(0.0, float(circuit_cooldown))
         self._open_until = 0.0
@@ -1285,13 +1311,13 @@ class OpenAICompatEmbedder:
 
         The only caller (Reducer.prefetch_vectors) is always document-side, so
         when task prefixes are enabled each text gets "search_document: "
-        prepended up front, before the size-check split -- otherwise these
+        (or its model's own words) prepended up front, before the size-check split. Otherwise these
         vectors would go out bare while model_tag() tags them
         [prefixed], permanently desyncing bulk-ingested vectors from the
         query-side prefix contract.
         """
         if self.use_task_prefixes:
-            texts = ["search_document: " + (t or "") for t in texts]
+            texts = [as_document(self.task_words, t) for t in texts]
         out: list[list[float] | None] = [None] * len(texts)
         batch_idx: list[int] = []
         batch_texts: list[str] = []
@@ -1313,13 +1339,13 @@ class OpenAICompatEmbedder:
     def embed_query(self, query: str) -> list[float]:
         """Embed a query with optional task prefix."""
         if self.use_task_prefixes:
-            query = "search_query: " + (query or "")
+            query = as_query(self.task_words, query)
         return self.embed(query)
 
     def embed_document(self, document: str, timeout: float | None = None) -> list[float]:
         """Embed a document with optional task prefix."""
         if self.use_task_prefixes:
-            document = "search_document: " + (document or "")
+            document = as_document(self.task_words, document)
         return self.embed(document, timeout)
 
     def model_tag(self) -> str:
@@ -1855,7 +1881,7 @@ def get_embedder(model: str | None = None, dimensions: int | None = None,
     (clamped [256, 32768]), overflow "truncate".
 
     `task_prefixes` (E1): "auto" (default: enabled iff model contains "nomic") |
-    true (always) | false (never). Hashing mode never uses prefixes.
+    true (always) | false (never) | "embeddinggemma" (always, with the words that model wants). Hashing mode never uses prefixes.
 
     `probe` (A11b): the object that performs endpoint I/O during auto-detection
     — `list_models` / `make` / `healthcheck`. `None` uses `default_probe()`,

@@ -289,6 +289,33 @@ class TestConformance(Base):
             with self.subTest(cls.__name__):
                 self.assertTrue(any(words in p for p in self.check(cls)), self.check(cls))
 
+    def test_a_long_list_is_not_an_endless_one(self):
+        class Long(demo.Demo):
+            def _rows(self):
+                return [{"id": "n%05d" % i, "type": "trip", "title": "Trip %d" % i, "text": "Fakeville", "at": "2026-01-01"} for i in range(6000)]
+
+            def propose(self, since=None, limit=100):
+                return {"facts": []}
+
+        class Circle(Long):
+            def changes(self, since=None, limit=100):
+                n = int(since or 0) + 1
+                return {**super().changes(None, limit), "next": str(n), "more": True}
+
+        class Sparse(Long):
+            def propose(self, since=None, limit=100):              # one fact at the end, after many pages without any
+                n = int(since or 0) + 1
+                return {"facts": [{"subject": "Robin", "attribute": "city", "value": "Fakeville", "record_id": "n00001"}] if n == 60 else [],
+                        "more": n < 60, **({"next": str(n)} if n < 60 else {})}
+
+        class Nothing(Long):
+            def propose(self, since=None, limit=100):
+                return {"facts": [], "more": True, "next": str(int(since or 0) + 1)}
+        self.assertEqual(self.check(Long), [])
+        self.assertEqual(self.check(Sparse), [])
+        self.assertTrue(any("never ends" in p for p in self.check(Circle)))
+        self.assertTrue(any("never ends" in p for p in self.check(Nothing)))
+
     def test_the_script(self):
         import subprocess
         cmd = [sys.executable, str(HERE.parent / "scripts" / "check_connector.py"), str(HERE / "fixtures_connector.py"),

@@ -15,7 +15,7 @@ from engine.mask import version as mask_version
 from engine.passages import split_passages
 
 from .index import Index, embed_text, np, recipe
-from .settings import PIECES
+from .settings import PIECES, Settings, SettingsError
 
 log = logging.getLogger("chronicle.server")
 PAGE = 500
@@ -60,12 +60,14 @@ def freshness(c, hosted, spec):
     return None
 
 
+def has_model(embedder) -> bool:
+    """whether an embedding model answers: the hashing fallback compares spelling, not meaning"""
+    return type(getattr(embedder, "live", None) or embedder).__name__ not in ("HashingEmbedder", "DegradedEmbedder")
+
+
 def meaning_tag(embedder):
-    """The model whose vectors compare meaning, or None: the hashing fallback compares spelling."""
-    e = getattr(embedder, "live", None) or embedder
-    if np is None or type(e).__name__ in ("HashingEmbedder", "DegradedEmbedder"):
-        return None
-    return embedder_model_tag(e) or None
+    """The model whose vectors compare meaning, or None. Comparing them takes numpy."""
+    return embedder_model_tag(getattr(embedder, "live", None) or embedder) or None if np is not None and has_model(embedder) else None
 
 
 def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
@@ -145,7 +147,8 @@ def vectors(c, index, embedder, budget=None, model_changed=None) -> dict:
         if not rows:
             break
         try:
-            got = embedder.embed_batch([embed_text(x[1], x[2]) for x in rows], chunk=16)
+            words = getattr(getattr(embedder, "live", None) or embedder, "task_words", None)
+            got = embedder.embed_batch([embed_text(x[1], x[2], words) for x in rows], chunk=16)
         except (EmbeddingsUnavailable, OSError, ValueError) as e:
             why = "the embedding model stopped answering (%s)" % type(e).__name__
             break
@@ -165,6 +168,22 @@ def vectors(c, index, embedder, budget=None, model_changed=None) -> dict:
     return {"embedded": done, "waiting": left, **({"why": why} if why else {})}
 
 
+def as_it_is_now(settings):
+    """config.json read again, or None if that can't be done. Several servers can share one index, and one that was
+    started before a change must not undo it: a source added, turned off or set up another way, or another model."""
+    try:
+        return Settings.load(settings.home)
+    except (SettingsError, OSError):
+        return None
+
+
+def _as_written(settings) -> dict:
+    return {s.get("name"): s for s in settings.data["sources"]}
+
+
+OLD = "the settings changed after this server was started. Restart it"
+
+
 def refresh(settings, index, hub, embedder, *, only=None, accept_shrink=False, model_changed=None) -> dict:
     """Every source, then the vectors, then newly proposed facts. One refresh at a time."""
     index.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -174,11 +193,16 @@ def refresh(settings, index, hub, embedder, *, only=None, accept_shrink=False, m
     except sqlite3.OperationalError:
         guard.close()
         return {"problems": ["another refresh is running"]}
-    c, rep = index.writer(), {"sources": {}, "problems": []}
+    c, rep, now_on = index.writer(), {"sources": {}, "problems": []}, as_it_is_now(settings)
+    mine, theirs = _as_written(settings), _as_written(now_on or settings)
+    on = {s["name"] for s in (now_on or settings).sources}
     try:
         for spec in settings.sources:
             name = spec["name"]
-            if only and name != only:
+            if (only and name != only) or name not in on:
+                continue
+            if theirs[name] != mine[name]:
+                rep["problems"].append("%s was left as it was: %s" % (name, OLD))
                 continue
             hosted = hub.items.get(name)
             try:
@@ -195,16 +219,18 @@ def refresh(settings, index, hub, embedder, *, only=None, accept_shrink=False, m
                     rep["sources"][name]["proposed"] = hub.collect(lambda _n: True, name)["queued"]
             except (ConnectorError, Shrank, sqlite3.Error) as e:
                 rep["problems"].append("%s was left as it was: %s" % (name, e))
-        if not only:
-            known = {s["name"] for s in settings.sources}
+        if not only and now_on:                         # settings that can't be read are no reason to remove anything
             for (name,) in c.execute("SELECT DISTINCT source FROM docs").fetchall():
-                if name not in known:               # taken out of the settings: out of the index too
+                if name not in on:                  # taken out of the settings: out of the index too
                     c.execute("DELETE FROM docs WHERE source=?", (name,))
                     c.executemany("DELETE FROM state WHERE k=?", [(k + name,) for k in ("cursor:", "made_by:", "refreshed:", "as_of:")])
                     index.touch(c)
                     rep["sources"][name] = {"removed": True}
             c.commit()
-        rep["vectors"] = vectors(c, index, embedder, model_changed=model_changed)
+        if now_on and now_on.data["engine"].get("embeddings") != settings.data["engine"].get("embeddings"):
+            rep["problems"].append("no vectors were made: " + OLD)          # or two servers would replace each other's for ever
+        else:
+            rep["vectors"] = vectors(c, index, embedder, model_changed=model_changed)
         c.execute("INSERT OR REPLACE INTO state VALUES('refreshed', ?)", (now(),))
         c.commit()
     finally:

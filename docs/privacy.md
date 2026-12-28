@@ -5,13 +5,13 @@ receives none of your data, and has no way to see it. There is no account and no
 tracking.
 
 This page says what Chronicle keeps, for how long, and when something can leave your computer.
-Last changed: 27 December 2026, for version 5.14.0.
+Last changed: 28 December 2026, for version 5.18.0.
 
 ## What it keeps
 
 | How you run it | What it saves | Where |
 |---|---|---|
-| **Claude plugin** | The memories Claude saves when you ask, or when you say yes to its offer, and the corrections it makes when you say that something changed. No conversations and no log of calls | `~/.chronicle` |
+| **Claude plugin** | The memories Claude saves when you ask, or when you say yes to its offer, and the corrections it makes when you say that something changed. No conversations and no log of calls. If you connect a source, such as your messages, a search index of it | `~/.chronicle` |
 | **Memory server** for other agents | The memories an agent saves. A log of calls, which you can turn off. If you connect other data, a search index of it | `~/.chronicle`, or the folder you chose |
 | **Hermes plugin** | Every turn of your conversations, and the facts it draws from them. That is what this plugin is for | The Hermes profile's folder |
 

@@ -12,6 +12,15 @@ The standard way is a [connector](connectors.md): one small file in the skill's 
 | Styx | `scripts/styx_connector.py` | `transactions` and `merchants`: the paths of `transactions.db` and `styx.db` | |
 | Taste | `scripts/taste_connector.py` | `data`: the skill's data folder | |
 
+In the memory server, one command looks at a skill's data without writing anything, and the same command with `add` connects it:
+
+```bash
+python3 -m chronicle_server source try calendar --connector /path/to/sands/scripts/sands_connector.py \
+  --options '{"events": "/path/to/events.json"}'
+```
+
+A skill can suggest how it is best searched, such as by date for a calendar, so there is nothing else to set. Your own settings come first.
+
 The three older ways still work as they did:
 
 - It keeps its own SQLite database, which Chronicle searches read-only. The records stay in that file; Chronicle keeps pointers and vectors so recall can find them. List each database under `federation.local_dbs` and set `retrieval.federated_channel: true`, which is off by default.

@@ -10,8 +10,8 @@ and imports nothing from Chronicle, so that project works without Chronicle and
 Chronicle works without it. Interface version 1:
 
     describe()                 what it is: {interface: 1, name, version, title, about,
-                               record_types: [...], supports: [...], actions: [...]}
-    health()                   {ok, detail, as_of, records}
+                               record_types: [...], supports: [...], actions: [...], suggest: {...}}
+    health()                   {ok, detail, as_of, records, coverage: {...}}
     get(id)                    one record, or None
     search(query, limit, type) records that match, best first
     changes(since, limit)      {records, deleted, next, more, full, partial}   optional
@@ -31,6 +31,8 @@ What this module adds around a connector, whoever calls it:
   * only the methods `describe` names under `supports` can be called;
   * every record is checked, cut to size, given its `source`, and has its secrets hidden
     (engine/mask.py);
+  * `suggest`, how the connector would like its records to be searched, is checked by the rules of
+    the config (`TREATMENT`) and used only where the config says nothing;
   * `propose` never writes a memory. Proposed facts wait in a queue of their own, outside
     the store, where no search finds them, until `review` accepts them one by one;
   * `act` is refused unless the config lists that action by name for that connector.
@@ -68,12 +70,76 @@ MAX_LIMIT = 500
 MAX_TEXT = 900_000                    # as much as 1000 passages of the memory server can hold
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}.*)?$")
+COVERAGE = ("cut", "without_text", "unnamed", "left_out")            # whole numbers, beside `from`, a day
 _RECORD_TEXT = {"title": 500, "text": MAX_TEXT, "source_ref": 500, "group": 300}
 _FACT_TEXT = {"subject": 200, "attribute": 80, "value": 2000, "quote": 500}
 
 
 class ConnectorError(Exception):
     """A refusal or a failure, in words the caller may see."""
+
+
+def _pattern(v) -> bool:
+    try:
+        return isinstance(v, str) and bool(v) and bool(re.compile(v))
+    except re.error:
+        return False
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+
+
+# How a source is searched and refreshed: what a config may set and a connector may suggest. (is it right, what it is)
+TREATMENT = {
+    "by_date": (lambda v: isinstance(v, bool), "true or false"),
+    "cards": (lambda v: isinstance(v, bool), "true or false"),
+    "one_per_title": (lambda v: isinstance(v, bool), "true or false"),
+    "demote": (_pattern, "a valid pattern"),
+    "passages": (lambda v: isinstance(v, int) and _number(v) and 1 <= v <= 1000,
+                 "how many passages to keep of one record, 1 to 1000"),
+    "min_keep": (lambda v: _number(v) and v <= 1, "a number from 0 to 1"),
+    "stale_days": (_number, "a number of days, or 0 for never"),
+}
+
+
+def split_suggest(raw) -> tuple:
+    """(what of a connector's `suggest` can be used, a sentence on each thing that cannot)"""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, ["suggest must be an object"]
+    good, bad = {}, []
+    for k, v in raw.items():
+        if k not in TREATMENT:
+            bad.append("suggest has an unknown key: %s" % str(k)[:40])
+        elif not TREATMENT[k][0](v):
+            bad.append("suggest: %s is %s" % (k, TREATMENT[k][1]))
+        else:
+            good[k] = v
+    return good, bad
+
+
+def split_coverage(raw) -> tuple:
+    """(what of a connector's `coverage` can be used, a sentence on each thing that cannot)"""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, ["coverage must be an object"]
+    good, bad = {}, []
+    for k, v in raw.items():
+        if k == "from":
+            if isinstance(v, str) and DATE.match(v):
+                good[k] = v[:10]
+            else:
+                bad.append("coverage: from is a day, YYYY-MM-DD")
+        elif k not in COVERAGE:
+            bad.append("coverage has an unknown key: %s" % str(k)[:40])
+        elif isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            bad.append("coverage: %s is a whole number" % k)
+        else:
+            good[k] = v
+    return good, bad
 
 
 def now() -> str:
@@ -204,6 +270,9 @@ class Hosted:
         out = {"connector": self.name, "interface": INTERFACE, "name": str(d.get("name") or self.name)[:80],
                "version": str(d.get("version") or "")[:40], "title": str(d.get("title") or self.name)[:120],
                "about": str(d.get("about") or "")[:500], "record_types": types, "supports": supports}
+        self.suggest, wrong = split_suggest(d.get("suggest"))      # for whoever sets the source up; not part of what an agent is told
+        for w in wrong:
+            logger.warning("connector %s: %s. It is not used", self.name, w)
         if actions:
             out["actions"] = [{"name": a["name"], "description": str(a.get("description") or "")[:300],
                                "args": a.get("args") or {}, "enabled": a["name"] in self.may_act} for a in actions]
@@ -244,7 +313,10 @@ class Hosted:
                 out[k] = mask(str(h[k])[:300])
         if isinstance(h.get("records"), int):
             out["records"] = h["records"]
-        return out
+        coverage, wrong = split_coverage(h.get("coverage"))
+        for w in wrong:
+            logger.warning("connector %s: %s. It is left out", self.name, w)
+        return {**out, **({"coverage": coverage} if coverage else {})}
 
     def get(self, rid):
         got = self._run("get", str(rid))

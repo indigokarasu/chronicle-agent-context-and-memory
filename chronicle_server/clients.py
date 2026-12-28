@@ -30,6 +30,7 @@ from pathlib import Path
 
 from .settings import NAME, RESERVED, SettingsError, _unknown, write_private
 
+LONG = 12
 FIELDS = {"id", "token_sha256", "access", "reads", "sources", "can_change", "hide", "tools", "enabled"}
 
 
@@ -47,7 +48,25 @@ def hidden(client, source):
     words = sorted({plain(w) for k in (source, "*") for w in rules.get(k, ())})
     if not words:
         return None
-    return lambda *texts: any(w in t for t in map(plain, texts) for w in words)
+    # A list can hold hundreds of long words, such as the ids of single records. One without a space can only stand inside
+    # a word of the text that is at least as long, and few are: looking at those alone finds the same records, much faster.
+    long = [w for w in words if len(w) >= LONG and " " not in w]
+    rest = [w for w in words if len(w) < LONG or " " in w]
+
+    def rule(*texts):
+        for t in texts:
+            parts = str(t or "").lower().split()
+            if rest:
+                t = " ".join(parts)
+                if any(w in t for w in rest):
+                    return True
+            if long:
+                t = " ".join(p for p in parts if len(p) >= LONG)
+                if t and any(w in t for w in long):
+                    return True
+        return False
+    rule.words = tuple(words)               # two rules with the same words leave out the same records
+    return rule
 
 
 def _check(c) -> dict:
