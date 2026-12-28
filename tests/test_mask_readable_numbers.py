@@ -132,13 +132,55 @@ class TestNamedOnce(unittest.TestCase):
         self.assertIn("000123456789", record("Health plan", "Member ID: 000123456789. Card 000123456789"))
 
 
+class TestTheWholeRecord(unittest.TestCase):
+    """what the title or another field says about a number"""
+    CASES = [("Bank statement", "Customer account number: 123456789", "123456789"),
+             ("Your water utility statement", "Account number: 123456789\nBank: Example Federal", "123456789"),
+             ("Visa statement", "Rewards card number: 4111111111111111", "4111111111111111"),
+             ("Form", "Social Security Number (SSN) Box: 123-45-6789", "123-45-6789"),
+             ("Form", "PO Box: 123-45-6789", "123-45-6789"),
+             ("Customer account number: 123456789", "Checking account number: 123456789", "123456789"),
+             ("Door 12345", "Door code: 12345", "12345"),
+             ("Card 4111111111111111", "Pay with Visa 4111111111111111", "4111111111111111")]
+
+    def test_a_secret_is_hidden_in_every_field(self):
+        for title, text, secret in self.CASES:
+            with self.subTest(text):
+                self.assertNotIn(secret, record(title, text))
+                self.assertNotIn(secret, json.dumps(mask_all({"title": title, "text": text})))
+                self.assertNotIn(secret, json.dumps(mask_all({"results": [{"text": text, "title": title}]})))
+
+    def test_every_text_field_of_a_record(self):
+        r = clean_record({"id": "1", "type": "mail", "title": "Account details", "source_ref": "Customer account number: 123456789",
+                          "group": "Checking account number: 123456789"}, "mail", ("mail",))
+        self.assertNotIn("123456789", json.dumps(r))
+
+    def test_records_do_not_touch_each_other(self):
+        a, b = mask_all([{"text": "Checking account number: 123456789"}, {"text": "Member ID: 123456789"}])
+        self.assertNotIn("123456789", a["text"])
+        self.assertEqual(b["text"], "Member ID: 123456789")
+
+    def test_what_stays_when_a_title_or_a_line_says_so(self):
+        for title, text in (("Your water bill", "Customer account number: 123456789\nPay by bank transfer or credit card"),
+                            ("Club news", "Rewards card number: 4000123412341234"),
+                            ("Door code: 2024", "Happy new year 2024"),
+                            ("Letter", "Send your passport form to PO Box 1234567"),
+                            ("Shop", "Customer number: 123456789. Your account number 123456789")):
+            with self.subTest(text):
+                self.assertNotIn("hidden", json.loads(record(title, text))["text"])
+
+    def test_a_short_code_is_no_price_or_time(self):
+        text = "Door code: 4821. It costs $4821 or 4821.50"
+        self.assertEqual(mask(text), "Door code: «hidden: PIN or door code». It costs $4821 or 4821.50")
+
+
 class TestSpeed(unittest.TestCase):
     def test_a_long_text_does_not_stall(self):
         r = random.Random(7)
         words = ("account number code verify sign in login password expires member bank card # * | = - \n \n\n pin door gate your the is : 482913 "
                  "12 3456 7890123 passport routing claim id access").split(" ")
         for text in (" ".join(r.choice(words) for _ in range(12000)), "verification " * 6000, "code\n" * 12000, "password \n" * 8000,
-                     "1 " * 30000, "account number " * 5000, "-" * 60000, "\n" * 60000):
+                     "1 " * 30000, "account number " * 5000, "-" * 60000, "\n" * 60000, "password " + " " * 60000):
             t = time.monotonic()
             mask(text)
             self.assertLess(time.monotonic() - t, 20, text[:40])

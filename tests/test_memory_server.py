@@ -171,26 +171,49 @@ class TestPassages(Base):
         self.set_client("phone", hide={"letters": ["Batch 0"]})             # a word in the first passage keeps the whole record out
         self.assertNotIn("Glaze", json.dumps(self.run_as(self.memory(), "phone", "memory_search", query="zanzibar")))
 
+    def test_the_first_lines_of_a_record(self):
+        m = self.memory()
+        c = m.index.writer()
+        try:
+            c.execute("INSERT INTO docs(source,rid,passage,type,day,title,body,grp) "
+                      "VALUES('letters','zz',0,'letter','','T','From: Pat Testley\nDate: Tuesday','g')")
+            self.assertEqual(m.recall._head(c, {"source": "letters", "id": "zz", "title": "T", "text": "later"}),
+                             "From: Pat Testley\nDate: Tuesday\n")
+        finally:
+            c.rollback()
+            c.close()
+
 
 class TestFound(Base):
     """what is close to a question by its names alone does not answer it"""
     TOP = [{"title": "Pat Testley", "text": "Pat Testley keeps bees and plays the cello"},
            {"about": "Pat Testley", "text": "Pat Testley moved to Fakeville"}]
 
-    def asked(self, query, known=None):
+    def share(self, query, known=None):
         words = terms(query)
-        return Recall._asked(query, words, set(words) if known is None else known, dict.fromkeys(words, 1.0), self.TOP)
+        return Recall._share(Recall, query, words, set(words) if known is None else known, dict.fromkeys(words, 1.0), self.TOP)
 
     def test_a_name_alone_is_not_an_answer(self):
-        absent, share = self.asked("which tailor measured the wedding suit for Pat Testley")
-        self.assertEqual((sorted(absent), share), (["measured", "suit", "tailor", "wedding"], 0.0))
-        absent, share = self.asked("does Pat Testley play the cello or keep bees in Fakeville")
-        self.assertGreaterEqual(share or 1.0, 0.3)
+        self.assertEqual(self.share("which tailor measured the wedding suit for Pat Testley"), 0.0)
+        self.assertEqual(self.share("does Pat Testley play the cello or keep bees in town"), 0.8)
+
+    def test_a_word_counts_in_another_form(self):
+        top = {"text": "Pat Testley will approve, check, sign and deliver."}
+        self.assertTrue(all(Recall._holds(top, w) for w in ("approved", "checked", "signed", "delivered", "testley")))
+        self.assertFalse(Recall._holds(top, "painted"))
+        self.assertTrue(Recall._holds({"text": "The mice ran.", "_words": {"mouse"}}, "mouse"))     # what the index matched
 
     def test_too_little_to_judge_by(self):
-        self.assertIsNone(self.asked("which tailor measured Pat Testley")[1])
-        self.assertIsNone(self.asked("wo wohnt die Imkerin heute eigentlich genau", known=set())[1])     # words the memory never uses
-        self.assertEqual(self.asked("Pat Testley"), ([], None) if not terms("Pat Testley") else self.asked("Pat Testley"))
+        self.assertIsNone(self.share("which tailor measured Pat Testley"))
+        self.assertIsNone(self.share("wo wohnt die Imkerin heute eigentlich genau", known=set()))    # words the memory never uses
+        self.assertIsNone(self.share("Pat Testley"))
+        self.assertIsNone(self.share("which tailor measured the wedding suit yesterday"))            # nobody named: close by meaning counts
+
+    def test_the_missing_words_are_those_of_the_results_given(self):
+        r = Recall._mix([{"source": "letters", "text": "alpha beta gamma"}] * 6 + [{"source": "people", "text": "delta"}], 5)
+        self.assertTrue(any(Recall._holds(x, "delta") for x in r))
+        r = self.run_as(self.memory(), "desk", "memory_search", query="boiler Zebulon")
+        self.assertEqual(r["words_not_in_these"], ["zebulon"])                                       # a name is a word, too
 
     def test_what_the_client_is_told(self):
         m = self.memory()

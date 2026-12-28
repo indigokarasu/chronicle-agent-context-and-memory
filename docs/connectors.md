@@ -142,7 +142,7 @@ A record is a dictionary with these fields and no others.
 | `id` | text that names this record and no other, the same every time | 300 characters |
 | `type` | one of your `record_types` | |
 | `title` | what a person would call it | 500 characters |
-| `text` | everything worth finding | 200,000 characters |
+| `text` | everything worth finding | 900,000 characters |
 | `when` | the day the record is about | `YYYY-MM-DD`, a time may follow |
 | `updated` | when it last changed | `YYYY-MM-DD`, a time may follow |
 | `link` | a web address that opens it | `http` or `https` |

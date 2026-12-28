@@ -134,7 +134,7 @@ RULES = [
                                  + r"((?!(?:19|20)\d\d\s)\d{4,8}|\d{3}[ \-]\d{3})" + _LINE + r"(?=\n[^«»]{0,200}?(?:expire|valid|only be used|do not share|don't share|didn.t request|did not request|\d+ min))"), 1),
     ("one-time code", re.compile(r"(?i)\b(?:otp|one[- ]?time (?:password|passcode|pin|code))\b[^\n«»]{0,120}\n" + _LINE + r"(?:\n" + _LINE + r"){0,3}([A-Z0-9]{4,10})" + _LINE + r"(?=\n)"), 1),
     ("one-time code", re.compile(r"(?i)" + _NOT_TRIP + r"\bcodes?[*_]*\s*:[*_\s]*(\d{4,8}|\d{3}[ \-]\d{3})(?![\w/\-])(?=[^«»]{0,160}?(?:expire|valid for|sign|log|verif))"), 1),
-    ("password", re.compile(r"(?i)\b(?:password|passwd|passphrase|passcode|pw|p/w)[*_]*[ \t]*[:=\-]?[ \t\r*_]*\n" + _LINE
+    ("password", re.compile(r"(?i)\b(?:password|passwd|passphrase|passcode|pw|p/w)[*_]*(?:[ \t]*[:=\-])?[ \t\r*_]*\n" + _LINE
                             + r"((?=[^\s]*(?:\d|[@#$%^&]))(?!https?:|\[|<|«|\w+@)[^\s«»<>\[\]]{5,40})" + _LINE + r"(?=\n|$)"), 1),
     ("password", re.compile(r"(?i)\b(?:pw|p/w|pass|passwd|wi-?fi(?: password| key| pass)?|network key)[*_]*\s*[:=][*_ \t]*((?=[^\s]*\d)(?!https?:)[^\s«»<>,;]{6,40})"), 1),
     ("PIN or door code", re.compile(r"(?i)\b(?:door|gate|garage|entry|entrance|building|alarm|lock ?box|key ?box|key ?pad|buzzer|call ?box|safe)\b[^\n«»]{0,20}?\b(?:code|pin|combination|combo)\b"
@@ -171,6 +171,9 @@ _BANK = re.compile(
     r"|jp ?morgan|chase|wells fargo|citi(?:bank)?|bofa|capital one|pnc|truist|ally|sofi|chime|marcus|discover|synchrony|everbank|goldman|morgan stanley|merrill|schwab|fidelity|vanguard"
     r"|e\*?trade|robinhood|ameritrade|wealthfront|betterment|coinbase|kraken|binance|hsbc|barclays|lloyds|natwest|santander|monzo|revolut|wise|n26|ing"
     r"|venmo|zelle|paypal|cash ?app|amex|american express|mastercard|visa)\b")
+# right after the number: it is a bank's, whatever its label calls it
+_ROW = re.compile(r"(?i)\b(?:bank(?: name)?\s*[:#]|routing|iban|swift|bic|aba|beneficiary|checking|savings)")
+_PAYCARD = re.compile(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit card|debit card|card ?(?:holder|member)s?)\b")
 _OTHER = re.compile(
     r"(?i)\b(?:member(?:ship)?(?! (?:fdic|sipc|nyse|finra))|loyalty|rewards?|miles|mileage|frequent fl[iy]er|insurance(?! corp)|insurer|policy(?:holder| no| num)|subscriber|health ?plan"
     r"|patient|mrn?|medical|clinic|hospital|laborator(?:y|ies)|specimen|physician|dob|date of birth|electric|gas company|utilit(?:y|ies)|kwh|con ?ed(?:ison)?|pg ?& ?(?:amp; ?)?e|pge|pse ?& ?g|comed|fpl|eversource|entergy|xcel energy|duke energy|dominion energy|national grid|british gas|edf|water|sewer|internet|wireless|broadband|at&t|verizon|t-?mobile|vodafone|comcast|xfinity|spectrum|hoa|homeowners"
@@ -207,22 +210,24 @@ def _readable(kind, rx, text, a, b, about=""):
             return False
         if re.search(r"\+[\d \-]{0,4}$", near):                         # a phone number
             return True
-        if label and not _BANK.search(near):
+        banks = _BANK.search(about) or _BANK.search(near) or _ROW.search(text[b:b + 120])
+        if label and not banks:
             return True
         # "through June 30": the period of a statement
         if re.search(r"(?i)\bthrough\b[^\n]{0,24}\n?[^\d\n]{0,30}$|\bthrough\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", near):
             return False
-        if about and _OTHER.search(about) and not _BANK.search(about) and not _BANK.search(near):
+        if about and _OTHER.search(about) and not banks:
             return True
         return not _BANK.search(here) and not _BANK.search(about) and bool(_OTHER.search(here))
     if kind == "card number":
         around = text[max(0, a - 90):a] + " # " + text[b:b + 60]
-        if re.search(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit|debit|cvv2?|cvc|exp(?:iry|ires|iration)?\.?|card ?(?:holder|member)s?|billing)\b", around):
+        if _PAYCARD.search(about) or re.search(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit|debit|cvv2?|cvc|exp(?:iry|ires|iration)?\.?|card ?(?:holder|member)s?|billing)\b", around):
             return False
         return label or bool(re.search(r"(?i)\b(?:club|loyalty|rewards?|member(?:ship)?|library|id|control number|tel|telefon|telefax|fax|phone|cell|mobile|barcode|meeting id|imei|serial)\b[^\d\n]{0,30}$", near))
     if kind == "government ID number":
-        if re.search(r"(?i)\bbox[^\w]{0,4}$", near):
-            return True
+        # a post office box, unless the number is written as a Social Security number is
+        if re.search(r"(?i)\bp\.? ?o\.? ?box[^\w]{0,4}$", near):
+            return not re.fullmatch(r"\d{3}[ .\-]\d{2}[ .\-]\d{4}", text[a:b])
         # a contractor's or a broker's licence is on their website. One that nothing describes may be a driver's.
         lic = re.search(r"(?i)\blicen[sc]e\b[^\d\n]{0,24}$", near)
         return bool(lic) and bool(_TRADE.search(near)) and not _DRIVER.search(here) and not re.fullmatch(r"[A-Z]\d{7,8}", text[a:b])
@@ -242,28 +247,39 @@ def _readable(kind, rx, text, a, b, about=""):
 
 
 # ---- a secret that a record names once with its label can stand there again without one: in the title, in a second line, in a link
-_AGAIN = ("password", "one-time code", "PIN or door code", "government ID number", "bank account or routing number", "gift card code", "API key or token")
+_AGAIN = ("card number", "password", "one-time code", "PIN or door code", "government ID number", "bank account or routing number", "gift card code", "API key or token")
+
+
+def _sure(kind, text, a, b, about=""):
+    """Whether the words around the hidden text[a:b] say what it is. It is then hidden everywhere in its record, also
+    where another line calls it a customer number."""
+    here = text[max(0, a - 300):a] + " # " + text[b:b + 120]
+    if kind == "bank account or routing number":
+        return bool(_BANK.search(here) or _BANK.search(about) or _ROW.search(here))
+    return bool(_LOGIN.search(here)) if kind == "one-time code" else True
 
 
 def again(text, seen):
     """`text` with what mask() hid in the same record hidden everywhere else in it. `seen` is what mask() filled:
-    {"hid": {value: kind}, "ok": the values it left readable}."""
+    {"hid": {value: kind}, "ok": the values it left readable, "sure": those hidden whatever else the record calls them}."""
     for v, kind in seen["hid"].items():
         plain = re.sub(r"\W", "", v)
-        if (kind not in _AGAIN or v in seen["ok"] or len(plain) < 6 or not re.search(r"\d", v) or v not in text
-                or re.fullmatch(r"(?:19|20)\d\d[01]\d[0-3]\d", plain)                                         # a day
+        if (kind not in _AGAIN or (v in seen["ok"] and v not in seen.get("sure", ())) or len(plain) < 4 or not re.search(r"\d", v) or v not in text
+                or re.fullmatch(r"(?:19|20)\d\d(?:[01]\d[0-3]\d)?", plain)                                     # a year, a day
                 or (kind in ("PIN or door code", "one-time code") and len(plain) in (10, 11) and plain.isdigit())):   # a phone number
             continue
         long = len(plain) >= 9 and plain.isdigit()      # a scan often glues words, or a form's other digits, to a long number
         left, right = ("", "") if long and kind == "government ID number" else (r"(?<!\d)", r"(?!\d)") if long else (r"(?<!\w)", r"(?!\w)")
+        if len(plain) < 6:                              # not a price, a time, a date or a part of a longer number
+            left, right = r"(?<![\w$€£.,:/\-])", r"(?![\w%]|[.,:/\-]\d)"
         text = re.sub(left + re.escape(v) + right, lambda m: "«hidden: %s»" % kind, text)
     return text
 
 
 # Changes with the rules: text hidden by older rules can be told from text hidden by these.
-READABLE = 1                        # raise it when _readable() or again() changes what they decide
+READABLE = 2                        # raise it when _readable() or again() changes what they decide
 VERSION = hashlib.sha256("\n".join([r.pattern for _k, r, _g in RULES]
-                                   + [r.pattern for r in (_BANK, _OTHER, _NEAR, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER)]
+                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _NEAR, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER)]
                                    + [str(READABLE)]).encode()).hexdigest()[:12]
 
 
@@ -297,7 +313,7 @@ def mask(text, hits=None, about="", seen=None):
     `hits` (a dict) collects counts by kind, `seen` what was hidden and what was left, for again()."""
     if not text or len(text) < 4:                # the shortest code there is a rule for: "123#"
         return text
-    seen = {"hid": {}, "ok": set()} if seen is None else seen
+    seen = {"hid": {}, "ok": set(), "sure": set()} if seen is None else seen
 
     def note(kind):
         if hits is not None:
@@ -318,22 +334,32 @@ def mask(text, hits=None, about="", seen=None):
                     seen["ok"].add(v)
                     return m.group(0)
                 seen["hid"][v] = kind
+                if _sure(kind, m.string, a, b, about):
+                    seen.setdefault("sure", set()).add(v)
                 return m.group(0)[:a - m.start()] + note(kind) + m.group(0)[b - m.start():]
             text = rx.sub(sub, text)
         if text == before:
             break
-    text = again(text, seen) if seen["hid"] else text
-    return _CARD.sub(lambda m: note("card number") if _is_card(m.group(0)) and not _readable("card number", m.re, m.string, *m.span(), about)
-                     else m.group(0), text)
+
+    def card(m):
+        v = m.group(0)
+        if not _is_card(v) or _readable("card number", m.re, m.string, *m.span(), about):
+            return v
+        seen["hid"][v] = "card number"
+        seen.setdefault("sure", set()).add(v)
+        return note("card number")
+    text = _CARD.sub(card, text)
+    return again(text, seen) if seen["hid"] else text
 
 
-def mask_all(o, hits=None, about=""):
-    """Mask every string inside a result."""
+def mask_all(o, hits=None, about="", seen=None):
+    """Mask every string inside a result. What one field of a record hides is hidden in its other fields too."""
     if isinstance(o, str):
-        return mask(o, hits, about)
+        return mask(o, hits, about, seen)
     if isinstance(o, dict):
-        about = str(o.get("title") or about)
-        return {k: v if k in IDS and not isinstance(v, (dict, list, tuple)) else mask_all(v, hits, about) for k, v in o.items()}
+        about, seen = str(o.get("title") or about), {"hid": {}, "ok": set(), "sure": set()}
+        out = {k: v if k in IDS and not isinstance(v, (dict, list, tuple)) else mask_all(v, hits, about, seen) for k, v in o.items()}
+        return {k: again(v, seen) if isinstance(v, str) and k not in IDS else v for k, v in out.items()} if seen["hid"] else out
     if isinstance(o, (list, tuple)):
-        return [mask_all(v, hits, about) for v in o]
+        return [mask_all(v, hits, about, seen) for v in o]
     return o

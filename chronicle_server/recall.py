@@ -167,12 +167,13 @@ class Recall:
         found += self._saved(rows, m, q, hold, weight, words, readable, exact, hide("memory") if hide else None)
         found.sort(key=lambda r: -r["score"])
         out = self._mix(found, limit)
-        absent, share = self._asked(query, words, {w for w in words if have.get(w) or hold[w]}, weight, found[:5])
-        # near only by its names: not one of them speaks of what was asked
+        absent = [w for w in words if not any(self._holds(r, w) for r in out)]
+        share = self._share(query, words, {w for w in words if have.get(w) or hold[w]}, weight, found[:5])
+        # near only by the names in the question: not one of them speaks of what was asked
         close = any(r["close"] for r in found[:5]) and not (share is not None and share < 0.3)
         for r in out:
-            r["text"] = window(r["text"], words, self.k["text_chars"], r.get("title"))
-        self._heads(out)
+            r["text"] = r.pop("_head", "") + window(r["text"], words, self.k["text_chars"], r.get("title"))
+            r.pop("_words", None)
         return {"results": [{k: v for k, v in r.items() if v not in (None, "")} for r in out], "close_match": close,
                 **({"words_not_in_these": absent} if absent else {}), **({"note": note} if note else {})}
 
@@ -257,13 +258,16 @@ class Recall:
                 out.append((s, rid, grp, {
                     "source": source, "type": typ, "title": title, "when": day, "text": body, "score": round(s, 3),
                     "close": close, "id": rid, "link": link, "source_ref": ref,
-                    "passage": None if passage is None else passage + 1}))
+                    "passage": None if passage is None else passage + 1, "_words": {w for w in have if n in have[w]}}))
         out.sort(key=lambda x: (-x[0], x[1]))
         res, seen = [], set()
         for _s, _rid, grp, r in out:
             if grp not in seen:
                 seen.add(grp)
                 res.append(r)
+        for r in res[:120]:
+            if (r["passage"] or 1) > 1:
+                r["_head"] = self._head(c, r)
         return res[:120]
 
     def _saved(self, rows, m, q, hold, weight, words, readable, exact, gone=None) -> list:
@@ -304,36 +308,35 @@ class Recall:
         return res[:40]
 
     @staticmethod
-    def _asked(query, words, known, weight, top) -> tuple:
-        """(the question's words that none of the best results holds, how much of what was asked the best one holds)
+    def _holds(r, word) -> bool:
+        """whether a result speaks of a word, also in another form of it: \"signed\" for \"sign\""""
+        root = re.sub(r"(?<=\w{4})(?:ing|ed|es|s|e)$", "", word)
+        return word in r.get("_words", ()) or bool(re.search(
+            r"\b" + re.escape(root), "%s %s %s" % (r.get("title") or r.get("about") or "", r.get("attribute") or "", r["text"]), re.I))
 
-        Names are left out: "which bus did Pat Testley take" is close to everything about Pat Testley. The share goes
+    def _share(self, query, words, known, weight, top):
+        """how much of what was asked the best of the closest records holds, for a question that names someone or something
+
+        The names are left out: "which bus did Pat Testley take" is close to everything about Pat Testley. The share goes
         by the words that the memory uses somewhere (`known`), because a question may be asked in other words than
-        the records, or in another language. It is None with fewer than four of them: too little to judge by."""
+        the records, or in another language. None without a name, or with fewer than four other known words: too little
+        to judge by."""
         names = {w.lower() for w in re.findall(r"(?<=\s)[A-Z][\w'\u2019-]+", query)}
         names |= {re.sub(r"['\u2019]s$", "", w) for w in names}
-        asked = [w for w in words if w not in names]
-        texts = [("%s %s" % (r.get("title") or r.get("about") or "", r["text"])).lower() for r in top]
-        if not asked or not texts:
-            return [], None
-        rx = {w: stem(w) for w in asked}
-        absent = [w for w in asked if not any(rx[w].search(t) for t in texts)]
-        judge = [w for w in asked if w in known]
+        judge = [w for w in words if w in known and w not in names]
         total = sum(weight.get(w, 0.0) for w in judge)
-        if len(judge) < 4 or not total:
-            return absent, None
-        return absent, max(sum(weight.get(w, 0.0) for w in judge if rx[w].search(t)) for t in texts) / total
+        if not names.intersection(words) or len(judge) < 4 or not total or not top:
+            return None
+        return max(sum(weight.get(w, 0.0) for w in judge if self._holds(r, w)) for r in top) / total
 
-    def _heads(self, out) -> None:
-        """a passage from the middle of a record starts with the record's own columns, such as who wrote the mail and when"""
-        if not self.index.exists():
-            return
-        with self.index.reader() as c:
-            for r in out:
-                row = c.execute("SELECT body FROM docs WHERE source=? AND rid=? AND passage=0", (r.get("source"), str(r.get("id")))).fetchone()
-                m = row and re.match(r"(?:[a-z][a-z ]{1,24}: [^\n]{1,200}(?:\n|$)){1,8}", row[0] or "")
-                if m and m[0].split("\n", 1)[0] not in r["text"]:
-                    r["text"] = mask(m[0], about=r.get("title") or "") + r["text"]
+    @staticmethod
+    def _head(c, r) -> str:
+        """the first lines of the record that a later passage is from, such as who wrote the mail and when"""
+        row = c.execute("SELECT body FROM docs WHERE source=? AND rid=? AND passage=0", (r["source"], r["id"])).fetchone()
+        m = row and re.match(r"(?:[A-Za-z][A-Za-z -]{0,24}: [^\n]{1,200}(?:\n|$)){1,8}", row[0] or "")
+        if not m or m[0].split("\n", 1)[0] in r["text"]:
+            return ""
+        return mask(m[0], about=r["title"] or "").rstrip() + "\n"
 
     @staticmethod
     def _mix(res, limit) -> list:
