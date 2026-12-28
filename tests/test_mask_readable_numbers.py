@@ -162,6 +162,7 @@ class TestTheWholeRecord(unittest.TestCase):
 
     def test_what_stays_when_a_title_or_a_line_says_so(self):
         for title, text in (("Your water bill", "Customer account number: 123456789\nPay by bank transfer or credit card"),
+                            ("Lab report", "{cD} {cp} TESTLEY, PAT MR#: 12345678 Acct: 12345678 Print Date"),
                             ("Club news", "Rewards card number: 4000123412341234"),
                             ("Door code: 2024", "Happy new year 2024"),
                             ("Letter", "Send your passport form to PO Box 1234567"),

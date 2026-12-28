@@ -167,7 +167,7 @@ _CARD = re.compile(r"(?<![\d.\-/=_A-Za-z])(?:\d[ \-]?){12,18}\d(?![\d\-/_A-Za-z]
 _BANK = re.compile(
     r"(?i)\b(?:bank(?:ing|ers?)?|checking|savings|routing|r/?t ?(?:no|number|#)|iban|swift|bic|wire|ach|direct (?:deposit|debit)|deposit slip|brokerage|securities"
     r"|401 ?\(?k\)?|ira|hsa|custodian|escrow|mortgage|loan|lender|credit card|debit card|card ?member|minimum payment|payroll|earnings statement|net pay|intermediary"
-    r"|cds?|certificates? of deposit|apy|deposits?|withdrawals?|interest (?:rate|earned|paid)|total balances?|money market|statement of account|beneficiary|credit union|dividends?|1099|w-?2|1098|payer|recipient's|taxpayer|konto|girokonto|compte|cuenta|conto"
+    r"|(?-i:CDs?)\s+(?:accounts?|rates?|terms?|maturity|ladder)|certificates? of deposit|apy|deposits?|withdrawals?|interest (?:rate|earned|paid)|total balances?|money market|statement of account|beneficiary|credit union|dividends?|1099|w-?2|1098|payer|recipient's|taxpayer|konto|girokonto|compte|cuenta|conto"
     r"|jp ?morgan|chase|wells fargo|citi(?:bank)?|bofa|capital one|pnc|truist|ally|sofi|chime|marcus|discover|synchrony|everbank|goldman|morgan stanley|merrill|schwab|fidelity|vanguard"
     r"|e\*?trade|robinhood|ameritrade|wealthfront|betterment|coinbase|kraken|binance|hsbc|barclays|lloyds|natwest|santander|monzo|revolut|wise|n26|ing"
     r"|venmo|zelle|paypal|cash ?app|amex|american express|mastercard|visa)\b")
@@ -253,9 +253,9 @@ _AGAIN = ("card number", "password", "one-time code", "PIN or door code", "gover
 def _sure(kind, text, a, b, about=""):
     """Whether the words around the hidden text[a:b] say what it is. It is then hidden everywhere in its record, also
     where another line calls it a customer number."""
-    here = text[max(0, a - 300):a] + " # " + text[b:b + 120]
     if kind == "bank account or routing number":
-        return bool(_BANK.search(here) or _BANK.search(about) or _ROW.search(here))
+        return bool(_BANK.search(text[max(0, a - 70):a]) or _BANK.search(about) or _ROW.search(text[b:b + 120]))
+    here = text[max(0, a - 300):a] + " # " + text[b:b + 120]
     return bool(_LOGIN.search(here)) if kind == "one-time code" else True
 
 
