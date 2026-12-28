@@ -5,6 +5,7 @@ made them, and the agent can read what others saved. No test opens a socket. All
 
 import io
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -227,6 +228,9 @@ class TestExistingMemory(unittest.TestCase):
     def test_the_command(self):
         self.addCleanup(emb.set_default_probe, emb.default_probe())
         emb.set_default_probe(emb.NullProbe())
+        for name in (None, "chronicle.config", "chronicle.server"):     # the command sets how much each of them logs
+            log = logging.getLogger(name)
+            self.addCleanup(log.setLevel, log.level)
 
         def run(*args):
             out, err = io.StringIO(), io.StringIO()
