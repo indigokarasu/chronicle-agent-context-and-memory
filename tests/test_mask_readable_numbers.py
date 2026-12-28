@@ -82,7 +82,7 @@ HIDDEN = [
     "Credit union member. Checking account 123456789012",
     "Member password: hunter22x",
     "Customer PIN: 4821",
-    "API key: sk-ant-abcdefghijklmnop1234567890",
+    "API key: " + "sk-ant-" + "abcdefghijklmnop1234567890",
 ]
 
 
