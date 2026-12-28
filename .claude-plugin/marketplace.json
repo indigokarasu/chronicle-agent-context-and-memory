@@ -9,8 +9,8 @@
     {
       "name": "chronicle",
       "source": {
-        "source": "github",
-        "repo": "indigokarasu/chronicle-agent-context-and-memory",
+        "source": "url",
+        "url": "https://github.com/indigokarasu/chronicle-agent-context-and-memory.git",
         "ref": "claude-plugin"
       }
     }

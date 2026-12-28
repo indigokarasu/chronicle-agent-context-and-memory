@@ -42,10 +42,12 @@ class TestClaudePlugin(unittest.TestCase):
         (entry,) = market["plugins"]
         source = entry["source"]
         self.assertEqual((entry["name"], market["owner"]["name"]), (self.manifest["name"], self.manifest["author"]["name"]))
-        self.assertEqual(self.manifest["repository"], "https://github.com/" + source["repo"])
+        # an https address: with "source": "github" Claude Code asks for an SSH key, which most people do not have
+        self.assertEqual((source["source"], source["url"]), ("url", self.manifest["repository"] + ".git"))
+        repo = self.manifest["repository"].split("https://github.com/")[1]
         release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("HEAD:refs/heads/" + source["ref"], release)          # the branch each release is put on
-        line = "/plugin install %s --marketplace %s\n" % (entry["name"], source["repo"])
+        line = "/plugin install %s --marketplace %s\n" % (entry["name"], repo)
         for page in (ROOT / "README.md", self.out / "README.md"):
             self.assertIn(line, page.read_text(encoding="utf-8"), page)
         self.assertNotIn(".claude-plugin/marketplace.json", self.files)      # it lists the plugin; it is not part of it
