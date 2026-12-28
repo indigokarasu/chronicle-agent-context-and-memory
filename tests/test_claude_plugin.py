@@ -37,6 +37,19 @@ class TestClaudePlugin(unittest.TestCase):
         for k in ("privacyPolicyUrl", "documentationUrl"):                 # the page is in this repository
             self.assertTrue((ROOT / m[k].split("/blob/main/")[1]).is_file(), k)
 
+    def test_the_install_line(self):
+        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        (entry,) = market["plugins"]
+        source = entry["source"]
+        self.assertEqual((entry["name"], market["owner"]["name"]), (self.manifest["name"], self.manifest["author"]["name"]))
+        self.assertEqual(self.manifest["repository"], "https://github.com/" + source["repo"])
+        release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("HEAD:refs/heads/" + source["ref"], release)          # the branch each release is put on
+        line = "/plugin install %s --marketplace %s\n" % (entry["name"], source["repo"])
+        for page in (ROOT / "README.md", self.out / "README.md"):
+            self.assertIn(line, page.read_text(encoding="utf-8"), page)
+        self.assertNotIn(".claude-plugin/marketplace.json", self.files)      # it lists the plugin; it is not part of it
+
     def test_the_shared_code_is_unchanged(self):
         for f in self.files:
             if f.startswith(("engine/", "chronicle_server/")) or f in ("plugin.yaml", "LICENSE"):

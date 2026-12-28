@@ -21,6 +21,14 @@ python3 --version
 It is tested on Linux and macOS. It has not been tried on Windows, where `python3` has to work in your
 terminal.
 
+## Install it
+
+In a Claude Code session, version 2.1.275 or newer, type:
+
+```text
+/plugin install chronicle --marketplace indigokarasu/chronicle-agent-context-and-memory
+```
+
 ## Use it
 
 The memory is ready when the plugin is installed. Try these:

@@ -67,8 +67,14 @@ Start Hermes and try this small persistence test:
 
 ### Without Hermes
 
-Claude Code, Muse and any other agent that speaks MCP can use the same memory through the
-memory server, on your computer or on a server of your own. Get the code:
+**In Claude Code**, type this in a session. It installs the plugin, and the memory is ready to use:
+
+```text
+/plugin install chronicle --marketplace indigokarasu/chronicle-agent-context-and-memory
+```
+
+**Any other agent that speaks MCP**, Muse for example, can use the same memory through the memory
+server, on your computer or on a server of your own. Get the code:
 
 ```bash
 git clone https://github.com/indigokarasu/chronicle-agent-context-and-memory.git ~/chronicle-server

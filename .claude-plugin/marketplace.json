@@ -1,0 +1,18 @@
+{
+  "name": "indigokarasu",
+  "description": "Chronicle, a long-term memory for Claude and other agents.",
+  "owner": {
+    "name": "Indigo Karasu",
+    "url": "https://github.com/indigokarasu"
+  },
+  "plugins": [
+    {
+      "name": "chronicle",
+      "source": {
+        "source": "github",
+        "repo": "indigokarasu/chronicle-agent-context-and-memory",
+        "ref": "claude-plugin"
+      }
+    }
+  ]
+}
