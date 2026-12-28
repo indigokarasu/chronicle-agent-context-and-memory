@@ -142,7 +142,7 @@ A record is a dictionary with these fields and no others.
 | `id` | text that names this record and no other, the same every time | 300 characters |
 | `type` | one of your `record_types` | |
 | `title` | what a person would call it | 500 characters |
-| `text` | everything worth finding | 200,000 characters |
+| `text` | everything worth finding | 900,000 characters |
 | `when` | the day the record is about | `YYYY-MM-DD`, a time may follow |
 | `updated` | when it last changed | `YYYY-MM-DD`, a time may follow |
 | `link` | a web address that opens it | `http` or `https` |
@@ -162,7 +162,8 @@ What you put in a record decides what can be found:
   meaning. A day of one chat works well, and so does one mail or one note.
 - **Stay under about 30,000 characters.** Chronicle keeps the first 48 passages of a record, each up to
   900 characters and seldom quite full. What comes after them cannot be found through
-  `memory_search`. Cut a longer text into several records with the same `group`.
+  `memory_search`. Cut a longer text into several records with the same `group`, or tell people to
+  set `passages` for your source ([The memory server](server.md#connect-other-data)).
 - **Write the names in.** `Pat Testley: see you at the fair` can be found. `+12025550101: see you
   at the fair` cannot, unless someone searches for the number.
 - **Keep the `id` when the text changes.** Use your store's own key. With an id made from the text
@@ -242,7 +243,8 @@ reads connectors directly and builds no index of them.
 3. **Hide secrets.** Passwords, codes, card numbers and the like are replaced in the title and the
    text before anything is stored ([below](#leaving-things-out-and-secrets)).
 4. **Cut.** The text is cut into passages of at most 900 characters, between paragraphs where that
-   works, otherwise between lines, sentences or words. The first 48 are kept.
+   works, otherwise between lines, sentences or words. The first 48 are kept, or as many as
+   the source's `passages` says.
 5. **Store.** Each passage is stored with the title, type, day, link and group of its record.
    It can be found by its words right away. The day is `when`, or `updated` if there is no `when`.
 6. **Embed.** Each passage gets one embedding, made from the title and the passage together. When the
@@ -251,7 +253,7 @@ reads connectors directly and builds no index of them.
 7. **Search.** `memory_search` compares the question with every passage, by meaning and by words. It
    counts each `group` once, shows the best passage, and says which source and record it is from.
 
-A changed record replaces all of its passages. A deleted one is gone at the next refresh. A source
+A changed record replaces all of its passages, and a passage with the same words and title keeps its embedding. A deleted one is gone at the next refresh. A source
 that is taken out of the config is taken out of the index.
 
 The index holds nothing of its own. You can delete it, and the next refresh builds it again from the
@@ -270,7 +272,10 @@ give one full list after the options changed.
 
 **Chronicle hides secrets that look like secrets.** It replaces passwords, one-time codes, PINs, card
 and bank numbers, US government ID numbers, API keys and sign-in links with `«hidden: password»` and
-the like, in the index and in every direct read. It works with patterns, so it misses some, such as a
+the like, in the index and in every direct read. Once a secret is found, it is hidden everywhere else
+in that record too. Numbers that someone may ask for stay readable: member, patient, customer, claim,
+loyalty, order and booking numbers. An account number stays only when the text or the title says that
+it is one of those. It works with patterns, so it misses some, such as a
 password with no word beside it that says so. If your store has a place for secrets, leave that place
 out.
 

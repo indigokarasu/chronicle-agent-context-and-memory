@@ -14,7 +14,8 @@ from engine.embeddings import EmbeddingsUnavailable, embedder_model_tag, pack
 from engine.mask import VERSION as MASK_VERSION
 from engine.passages import split_passages
 
-from .index import RECIPE, Index, embed_text, np
+from .index import Index, embed_text, np, recipe
+from .settings import PIECES
 
 log = logging.getLogger("chronicle.server")
 PAGE = 500
@@ -71,7 +72,7 @@ def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
     """Changed records in, vanished ones out. Commits once, at the end."""
     name, t = hosted.name, time.time()
     # a row's hash is how its record was cut and grouped, then the record's own fingerprint
-    cut = "%s/%d:" % (RECIPE, spec["one_per_title"])
+    cut = "%s/%d:" % (recipe(spec.get("passages", PIECES)), spec["one_per_title"])
     have = dict(c.execute("SELECT DISTINCT rid, hash FROM docs WHERE source=?", (name,)))
     known = {rid: h[len(cut):] for rid, h in have.items() if h.startswith(cut)}
     key, made, by = "cursor:" + name, "made_by:" + name, cut + MASK_VERSION
@@ -86,7 +87,8 @@ def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
             seen.update(r["same"])
             for rec in r["records"]:
                 seen.add(rec["id"])
-                index.put(c, rec, spec["one_per_title"], split_passages, cut + r["fingerprints"][rec["id"]])
+                index.put(c, rec, spec["one_per_title"], split_passages, cut + r["fingerprints"][rec["id"]],
+                          spec.get("passages", PIECES))
                 n["changed" if rec["id"] in have else "new"] += 1
             gone = set(r["deleted"]) & set(have)
             if not r["more"]:

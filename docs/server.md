@@ -148,7 +148,7 @@ that handles the sign-in and adds the `Authorization` header.
 | Tool | What it does | Needs `write` |
 |---|---|:---:|
 | `memory_search` | One ranked list over saved memories and connected sources | |
-| `memory_answer` | The few passages most likely to answer one question, or `found: false` | |
+| `memory_answer` | The few passages most likely to answer one question, or `found: false`. `found: true` means close, not certain: read them, and look at `words_not_in_these` | |
 | `memory_about` | What is known about one person, place or thing | |
 | `memory_list` | Every saved memory it may read, newest first | |
 | `memory_remember`, `memory_correct`, `memory_forget` | Save, fix, take back | ✓ |
@@ -211,7 +211,8 @@ Search reads about the first 40,000 characters of a record, and the rule checks 
 A word that only comes later in a very long text doesn't keep it out of search.
 
 Passwords, codes, card numbers and the like are hidden in everything the server returns,
-for every client ([Security](security.md)).
+for every client ([Security](security.md)). Member, patient, customer, claim, loyalty, order
+and booking numbers are not, so that an agent can look one up or fill in a form.
 
 ## Connect other data
 
@@ -246,6 +247,10 @@ Both kinds take:
 - `cards`: `memory_about` shows a record with that very name first.
 - `one_per_title`: records with the same title count as one result, as for replies to a mail.
 - `demote`: a pattern for records that should rank lower, such as newsletters.
+- `passages`: how many passages of up to 900 characters to keep of one record, from 1 to 1000.
+  It is 48 if you leave it out. Search does not find what comes after them. Raise it for a
+  source with long files. More passages take more memory, and a refresh takes longer. After a
+  change, the next refresh reads that source's records again.
 - `stale_days`: a refresh reports the source when its newest record is older than this. A feed
   that quietly stopped shows no other error.
 - `min_keep`: how much smaller a source may get before a refresh refuses it (0.9 means at

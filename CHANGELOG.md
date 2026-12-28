@@ -3,6 +3,33 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.16.0
+
+Agents can now look up a member, patient or loyalty number for you, and you can make long files searchable to the end. These changes are in the memory server and the data you connect to it. A Hermes install with nothing connected works as before.
+
+**Added**
+
+- **Search more of a long file.** Chronicle keeps the first 48 passages of each record, about 30,000 characters. The new setting `passages` raises that for one source, up to 1000 passages. `docs/server.md` shows where it goes.
+- **See which words are missing.** If none of the best results contains a word from the question, `memory_search` and `memory_answer` list that word in `words_not_in_these`.
+
+**Changed**
+
+- **Numbers you may need to look up are readable.** Until now many of them were hidden as if they were bank accounts or codes. Member, patient, customer, claim, loyalty, order and booking numbers now stay as they are. An account number stays only when the text says what it is for, such as insurance or water.
+- **A result from the middle of a long record starts with the record's first lines**, such as who wrote it and when.
+- **A small edit to a long record takes less work.** Only the passages that changed get a new embedding.
+
+**Fixed**
+
+- **`memory_answer` says `found: true` less often when nothing answers the question.** A question about a person could match only by the person's name. This can still happen, so the reply now tells the agent to read the records first.
+- **More secrets are hidden.** Until now these could get through: a code or password on the line below its label, and some passport and bank account numbers.
+- **A secret is hidden everywhere in its record.** Until now a code that was hidden in the text could still show in the title.
+
+Passwords, sign-in codes, door codes, card and bank account numbers, and passport, tax, Social Security and driver's license numbers stay hidden. Chronicle finds them by patterns, so it can still miss one.
+
+**When you update**
+
+The next refresh reads all connected records again, once. With tens of thousands of records that can take a while. You can search while it runs.
+
 ## 5.15.0
 
 A new install can open the Chronicle memory you already have, with its embeddings. Nothing changes for a Hermes install.
