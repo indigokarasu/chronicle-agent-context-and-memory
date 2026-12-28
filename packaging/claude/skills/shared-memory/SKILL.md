@@ -1,6 +1,6 @@
 ---
 name: shared-memory
-description: Save, find, correct and forget long-term memories with Chronicle. Use when the user says "remember this", "what did I tell you about", "do you remember", "that's no longer true" or "forget that", when they refer to a decision or fact from an earlier session, or when they ask what is saved.
+description: Save, find, correct and forget long-term memories with Chronicle. Use when the user says "remember this", "what did I tell you about", "do you remember", "that's no longer true" or "forget that", when they refer to a decision or fact from an earlier session, when they ask what is saved, or when they already have a Chronicle memory and want to use it here.
 ---
 
 # Memory with Chronicle
@@ -48,6 +48,22 @@ Python 3.9 or newer.
 - A forgotten memory no longer comes back in any search or list. Its text stays in the history inside the
   memory file. Say so when the memory was private or the user wants it gone for good, and point them to
   "Delete your data" in the README.
+
+## Open a memory the user already has
+
+When the user says that they used Chronicle before, or asks why their old memories are not here:
+
+1. List the memories on this computer: `python3 "${CLAUDE_PLUGIN_ROOT}/chronicle_server" use`. If the one
+   they mean is not listed, ask where its `chronicle.db` is.
+2. Say which one you would open and that Claude will be able to read, correct and forget everything in it.
+   Wait for a yes.
+3. Run `python3 "${CLAUDE_PLUGIN_ROOT}/chronicle_server" use PATH --client claude`. It copies the file first
+   and keeps its embeddings. If it says that Hermes has an older version, tell the user the two choices it
+   gives and let them pick.
+4. Pass on what it says, and that the memories are there in the next session.
+
+It opens only databases that Chronicle made. For memories in another format, offer to save the ones that
+matter one by one.
 
 ## Use what comes back
 

@@ -42,6 +42,19 @@ The memory is ready when the plugin is installed. Try these:
 Claude saves something when you ask it to, or when it offers and you say yes. When you say that a saved
 fact has changed, it corrects that memory and tells you. It does not record your conversations.
 
+## If you already have a Chronicle memory
+
+You do not have to start again. This works for a memory from Chronicle in Hermes, or from an older version.
+Tell Claude:
+
+> "Use the Chronicle memory I already have."
+
+Claude looks for it on your computer, shows you what it found, and opens the one you choose. The file is
+copied first, to `~/.chronicle/backups`. Your memories and their embeddings stay, and Claude can read
+everything in it. Start a new session afterwards.
+[The guide](https://github.com/indigokarasu/chronicle-agent-context-and-memory/blob/main/docs/server.md#open-a-memory-you-already-have)
+has the command, and says what happens when Hermes uses the same file.
+
 ## What it runs, keeps and sends
 
 **Runs.** One Python program, `chronicle_server/`, which Claude starts with the session and stops at the
@@ -55,6 +68,7 @@ hooks, and nothing keeps running after the session.
 | `chronicle.db` | Each memory that was saved, when, by which agent, and the history of corrections |
 | `config.json` | Settings |
 | `clients.json` | Which agents may use the memory and what each one may read |
+| `backups/` | Copies from before you opened a memory you already had |
 | `clients.lock` | Empty. It keeps two agents from changing `clients.json` at the same moment |
 
 The plugin writes no log of its calls. The memory file is not encrypted: anyone who can read your files
