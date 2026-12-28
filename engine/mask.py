@@ -20,6 +20,10 @@ import hashlib
 import re
 
 _KEYWORD = r"(?i:pass(?:word|code|phrase)|passwd|pwd)"
+# words a code follows, and words before "code" that mean something that is not secret
+_DIGIT = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)"
+_CODE = r"(?:pass|\b)(?:code|pin)s?\b|\bpassword\b|\bcombination\b|\botp\b|\bcodes?\b"
+_NOT = r"(?<!zip )(?<!zip)(?<!postal )(?<!area )(?<!country )(?<!promo )(?<!discount )(?<!error )(?<!status )(?<!dress )(?<!qr )(?<!bar )(?<!source )"
 RULES = [
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), 0),
     ("API key or token", re.compile(
@@ -94,6 +98,26 @@ RULES = [
         r"(?i)https?://[^\s\"'<>)«]*?(?:reset|password|log-?in|sign-?in|magic|verify|activat|confirm)[^\s\"'<>)«]*?[/=]"
         r"(?=[A-Za-z0-9_\-.~%]*\d)(?=[A-Za-z0-9_\-.~%]*[A-Za-z])([A-Za-z0-9_\-.~%]{24,})"), 1),
     ("bank account or routing number", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b"), 0),
+    # spelled out, as a voicemail's transcript writes it: "4 8 2 1", "4. 8. 2. 1.", "four eight two one", "48 21"
+    ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")[^\d\n«]{0,30}?(?<!\d)(\d(?:[ .,\-]{1,2}\d){3,9})(?![\d/])"), 1),
+    ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")[^\d\n«§]{0,30}?(?<![\d$])(\d{2}[ \-]\d{2}(?:[ \-]\d{2})?)(?![\d:/%])"), 1),
+    ("one-time code", re.compile(r"(?i)(?:" + _CODE + r")\W[^\n«]{0,30}?\b(" + _DIGIT + r"(?:[ ,.\-]+" + _DIGIT + r"){3,9})\b"), 1),
+    ("one-time code", re.compile(r"(?i)«hidden: [^»]+»[^\d\n«]{0,20}\b(?:again|repeat)\w*\b[^\d\n«]{0,20}?(\d(?:[ .,\-]{0,2}\d){3,9})(?![\d/])"), 1),
+    # "OTP 482913", "Enter 482 913 in the app to sign in", "Use 482913 to verify"
+    ("one-time code", re.compile(r"\bOTP\b[^\d\n«]{0,20}(\d{4,8}|\d{3}[ \-]\d{3})\b"), 1),
+    ("one-time code", re.compile(r"(?i)\b(?:use|enter|type)\s+(\d{4,8}|\d{3}[ \-]\d{3})\b(?=[^.\n]{0,40}\b(?:log|sign|verif|confirm|authenticat))"), 1),
+    ("one-time code", re.compile(r"(?:(?i:verification|security|log-?in|sign-?in|one-time|access|confirmation) (?i:code)) (?i:is)?:?\s*(?=[A-Z\-]*\d)([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b"), 1),
+    # on a line of its own under the sentence that announces it, as in a mail
+    ("one-time code", re.compile(r"(?i)" + _NOT + r"\b(?:pass)?codes?\b[^\d\n«]{0,60}\n\s{0,6}(\d{4,8}|\d{3}[ \-]\d{3}|\d(?: \d){3,7})[ \t]*(?=\n|$)"), 1),
+    # the answer to a question in a chat
+    ("password", re.compile(r"(?i)" + _NOT + r"\b(?:code|combination|pin|passcode|password|pw)\b[^\n«]{0,20}\?\n[^\n:]{1,40}: (?:it'?s |its |it is )?(?=[^\s«]*\d)([^\s«]{4,40})[.!]?(?=\n|$)"), 1),
+    ("password", re.compile(r"(?i)\b(?:pw|pwd|pass)\b\s*(?:is|=|:)\s*(?![$#€£])(?=[^\s«]*\d)([^\s\"'`,;<>«»]{4,64})"), 1),
+    ("password", re.compile(r"(?i)\bwi-?fi\b[^\n«/<>()\[\]]{0,40}?: ?[^\n«/<>()\[\]:]{1,40} / (?=[^\s«]*\d)(?=[^\s«]*[A-Za-z]{3})([^\s«/<>()\[\]]{6,63})"), 1),
+    ("PIN or door code", re.compile(r"(?i)\b(?:safe|lock|locker|padlock)\b(?: (?:is|code|combo|combination|number)|:)*\s*(\d{1,2}-\d{1,2}-\d{1,2})(?![\d\-/])"), 1),
+    ("government ID number", re.compile(r"(?i)\b(?:ssn|social security)(?: number| no\.?)?\s*(?:is|:)?\s*(\d{3}[ .]\d{2}[ .]\d{4})\b"), 1),
+    # other languages
+    ("one-time code", re.compile(r"(?i)" + _NOT + r"\b(?:c[óo]digo|codice|(?:bestätigungs|sicherheits|verifizierungs|zugangs|einmal|verificatie|bevestigings|beveiligings|toegangs)?code|kod|kode|koodi)\b[^\d\n«]{0,40}?\b(?:es|é|è|est|lautet|ist|is|jest|er|on|:)\s*:?\s*(\d{4,8}|\d{3}[ \-]\d{3})\b(?![/\-]\d)"), 1),
+    ("one-time code", re.compile(r"(?:验证码|驗證碼|認証コード|確認コード|인증번호|код)[^\d\n«]{0,12}(\d{4,8})(?!\d)"), 1),
 ]
 # Identifiers a caller has to hand back unchanged. A link is not here: one that carries a
 # secret is dropped where the record is built (engine/connectors.py).
