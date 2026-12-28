@@ -271,7 +271,7 @@ def again(text, seen):
         long = len(plain) >= 9 and plain.isdigit()      # a scan often glues words, or a form's other digits, to a long number
         left, right = ("", "") if long and kind == "government ID number" else (r"(?<!\d)", r"(?!\d)") if long else (r"(?<!\w)", r"(?!\w)")
         if len(plain) < 6:                              # not a price, a time, a date or a part of a longer number
-            left, right = r"(?<![\w$€£.,:/\-])", r"(?![\w%]|[.,:/\-]\d)"
+            left, right = r"(?<![\w$€£.,:/\-])(?<!\d )", r"(?![\w%]|[ .,:/\-]\d)"
         text = re.sub(left + re.escape(v) + right, lambda m: "«hidden: %s»" % kind, text)
     return text
 
