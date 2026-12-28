@@ -273,10 +273,11 @@ give one full list after the options changed.
 **Chronicle hides secrets that look like secrets.** It replaces passwords, one-time codes, PINs, card
 and bank numbers, US government ID numbers, API keys and sign-in links with `«hidden: password»` and
 the like, in the index and in every direct read. Once a secret is found, it is hidden everywhere else
-in that record too. Numbers that someone may ask for stay readable: member, patient, customer, claim,
+in that record too. A card, bank or government ID number is hidden there also when it is written with
+other spaces or dashes. Numbers that someone may ask for stay readable: member, patient, customer, claim,
 loyalty, order and booking numbers. An account number stays only when the text or the title says that
 it is one of those. It works with patterns, so it misses some, such as a
-password with no word beside it that says so. If your store has a place for secrets, leave that place
+password or an account number that nothing in its record says is one. If your store has a place for secrets, leave that place
 out.
 
 **Keep sign-ins away from the data.** Take the path of a sign-in file in `options`. Never return

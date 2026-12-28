@@ -120,6 +120,10 @@ def clean_record(raw, source: str, types=()) -> dict:
         if not isinstance(v, str):
             raise ValueError("record %r: %s must be text" % (rid, k))
         out[k] = mask(v[:size], about=str(raw.get("title") or ""), seen=seen)
+    link = raw.get("link")
+    found = {"hid": {}, "ok": set(), "sure": set()}
+    if isinstance(link, str) and mask(link, seen=found) != link:        # a number that only the link calls an account
+        seen["hid"].update({v: kind for v, kind in found["hid"].items() if kind in ("card number", "government ID number", "bank account or routing number")})
     for k in _RECORD_TEXT if seen["hid"] else ():           # a code named in the text may stand bare in the title
         if k in out:
             out[k] = again(out[k], seen)
@@ -129,8 +133,7 @@ def clean_record(raw, source: str, types=()) -> dict:
             if not isinstance(v, str) or not DATE.match(v):
                 raise ValueError("record %r: %s must start YYYY-MM-DD" % (rid, k))
             out[k] = v
-    link = raw.get("link")
-    if isinstance(link, str) and re.match(r"https?://\S+$", link) and mask(link) == link:
+    if isinstance(link, str) and re.match(r"https?://\S+$", link) and mask(link) == link == again(link, seen):
         out["link"] = link
     return out
 

@@ -1,11 +1,13 @@
 """Numbers a person looks up stay readable; what opens something stays hidden. Every example is made up."""
 import json
 import random
+import re
 import time
 import unittest
 
 from engine.connectors import clean_record
 from engine.mask import mask, mask_all
+from engine.passages import split_passages
 
 READABLE = [
     "Member ID: 000123456789",
@@ -160,6 +162,50 @@ class TestTheWholeRecord(unittest.TestCase):
                      "Tel: +4111111111111111"):
             with self.subTest(text):
                 self.assertEqual(mask(text), text)
+
+    COPIES = [("Form", "SSN: 123-45-6789\nPage 2\n123456789 Testley"), ("123 45 6789", "SSN: 123-45-6789"),
+              ("Bill 1234567890", "Bank account number: 1234-567-890"), ("12345678901", "Checking account number 123 4567 8901"),
+              ("Copy 1234    5678", "Bank account number: 1234    5678"),
+              ("Wire form", "Bank account number: 123456789012\nBeneficiary 1234-5678-9012"),
+              ("Transfer 123456789012", "Bank account number: 1234 5678 9012"),
+              ("", "Routing number: 110000000. Later: 11 0000 000"), ("Receipt", "Visa 4111 1111 1111 1111, ref 4111111111111111x"),
+              ("", "Checking account number 12345678901\n\nA\n12345 678901"),
+              # a card or an ID stays hidden where the same record calls it a member's or a customer's number
+              ("Health plan", "SSN: 123-45-6789\nMember ID: 123456789"), ("Member ID 123456789", "Social Security number 123-45-6789"),
+              ("Clinic", "Patient number: 123 45 6789. SSN 123-45-6789"), ("Trip", "Passport number: 987654321\nCustomer number: 987654321"),
+              ("Loyalty card number 4111111111111111", "Paid by Visa 4111-1111-1111-1111"),
+              ("Form", "SSN: 123456789\nBank account number: 123456789\nMember ID: 123456789")]
+
+    def test_a_copy_written_another_way_is_hidden_too(self):
+        for title, text in self.COPIES:
+            for out in (record(title, text), json.dumps(mask_all({"title": title, "text": text}))):
+                with self.subTest(text):
+                    self.assertNotRegex(re.sub(r"\\n|[\s\-]", "", out), r"\d{8}")
+
+    def test_a_copy_in_another_passage(self):
+        """the label is in the first passage, the bare copy in a later one: the whole record is masked before it is cut"""
+        text = "SSN: 123-45-6789\n\n" + "\n\n".join("Line %d of the form is empty." % n for n in range(400)) + "\n\n123456789 Testley"
+        self.assertFalse([p for p in split_passages(json.loads(record("Form", text))["text"], 900, 1000) if "123456789" in p])
+
+    def test_what_a_copy_does_not_reach(self):
+        for text, stays in (("Checking account number 123456789. Member ID: 123456789", "Member ID: 123456789"),
+                            ("Bank account number 123456789. Claim number: 123 456 789", "Claim number: 123 456 789"),
+                            ("Passport number: 987654321. Known Traveler Number: 112233445", "Known Traveler Number: 112233445"),
+                            ("Bank account number 12282026. Paid 12-28-2026", "Paid 12-28-2026"),
+                            ("SSN: 123-45-6789. Phone 123-456-7890", "Phone 123-456-7890"),
+                            ("SSN: 123-45-6789. Phone 1234567890", "Phone 1234567890"),
+                            ("SSN: 123-45-6789. The last four are 6789, the fee is $6,789", "are 6789, the fee is $6,789"),
+                            ("Bank account number 123456789. Total 1,234,567.89", "Total 1,234,567.89")):
+            with self.subTest(text):
+                self.assertIn(stays, json.loads(record("", text))["text"])
+
+    def test_a_link_that_holds_the_number(self):
+        r = clean_record({"id": "1", "type": "mail", "title": "", "text": "Bank account number: 123456789",
+                          "link": "https://bank.example/a/123456789"}, "mail", ("mail",))
+        self.assertNotIn("link", r)
+        r = clean_record({"id": "1", "type": "mail", "title": "", "text": "Ref 123456789",
+                          "link": "https://bank.example/account=123456789"}, "mail", ("mail",))
+        self.assertNotIn("123456789", json.dumps(r))
 
     def test_every_text_field_of_a_record(self):
         r = clean_record({"id": "1", "type": "mail", "title": "Account details", "source_ref": "Customer account number: 123456789",
