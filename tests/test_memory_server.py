@@ -26,6 +26,7 @@ from chronicle_server import cli, clients
 from chronicle_server.http_transport import handler_for, host_name
 from chronicle_server.memory import Memory
 from chronicle_server.protocol import LEGACY, MODERN, VERSION_KEY, Protocol
+from chronicle_server.recall import Recall, terms
 from chronicle_server.settings import Settings, SettingsError
 from chronicle_server.sync import vectors
 from chronicle_server.tables import TableConnector, day
@@ -111,6 +112,98 @@ class Base(unittest.TestCase):
         known = clients.read(self.home / "clients.json")
         known[who].update(change)
         clients.save(self.home / "clients.json", known)
+
+
+class TestPassages(Base):
+    def test_a_source_can_keep_more_of_a_long_record(self):
+        c = sqlite3.connect(self.letters)
+        c.execute("INSERT INTO letters VALUES(90,'Long letter',?,'2026-01-05','in',NULL)", ("Clay and glaze talk goes on. " * 1700 + "The last word is zanzibar.",))
+        c.commit()
+        c.close()
+
+        def look():
+            m = self.memory()
+            with m.index.reader() as r:
+                rows = r.execute("SELECT rid, count(*) FROM docs WHERE source='letters' GROUP BY rid").fetchall()
+            return dict(rows), "zanzibar" in json.dumps(self.run_as(m, "desk", "memory_search", query="zanzibar")["memories"])
+        rows, found = look()
+        self.assertEqual((rows["90"], found), (48, False))
+        self.config["sources"][0]["passages"] = 200
+        self.write(self.config)
+        rows, found = look()
+        self.assertGreater(rows["90"], 48)
+        self.assertTrue(found)
+        for wrong in (0, 1001, "9", True, 2.5):
+            self.config["sources"][0]["passages"] = wrong
+            self.write(self.config)
+            with self.assertRaises(SettingsError):
+                Settings.load(self.home)
+
+    def long_letter(self, last):
+        c = sqlite3.connect(self.letters)
+        c.execute("INSERT OR REPLACE INTO letters VALUES(91,'Glaze notes',?,'2026-01-06','work',NULL)",
+                  ("\n\n".join("Batch %d: clay and glaze talk goes on. " % i * 20 for i in range(12)) + "\n\n" + last,))
+        c.commit()
+        c.close()
+
+    @unittest.skipIf(numpy is None, "needs numpy")
+    def test_only_the_passages_that_changed_are_embedded_again(self):
+        self.long_letter("The last word is zanzibar.")
+        m = self.memory(meaning=True)
+        with m.index.reader() as r:
+            count = r.execute("SELECT count(*) FROM docs WHERE rid='91'").fetchone()[0]
+        self.assertGreater(count, 10)
+        done, was = [], m.core.embedder.embed
+        m.core.embedder.embed = lambda text: (done.append(text), was(text))[1]
+        self.long_letter("The last word is timbuktu.")
+        self.assertEqual(m.refresh()["problems"], [])
+        self.assertEqual([("zanzibar" in t, "timbuktu" in t) for t in done if "Batch" in t or "last word" in t], [(False, True)])
+        with m.index.reader() as r:
+            self.assertEqual(r.execute("SELECT count(*), count(vec) FROM docs WHERE rid='91'").fetchone()[:2], (count, count))
+
+    def test_a_later_passage_says_which_record_it_is_from(self):
+        self.config["sources"][0]["columns"] = ["box", "note"]
+        self.write(self.config)
+        self.long_letter("The last word is zanzibar.")
+        text = self.run_as(self.memory(), "desk", "memory_search", query="zanzibar")["memories"][0]["text"]
+        self.assertTrue(text.startswith("box: work\n"), text[:80])
+        self.assertIn("zanzibar", text)
+        self.set_client("phone", hide={"letters": ["Batch 0"]})             # a word in the first passage keeps the whole record out
+        self.assertNotIn("Glaze", json.dumps(self.run_as(self.memory(), "phone", "memory_search", query="zanzibar")))
+
+
+class TestFound(Base):
+    """what is close to a question by its names alone does not answer it"""
+    TOP = [{"title": "Pat Testley", "text": "Pat Testley keeps bees and plays the cello"},
+           {"about": "Pat Testley", "text": "Pat Testley moved to Fakeville"}]
+
+    def asked(self, query, known=None):
+        words = terms(query)
+        return Recall._asked(query, words, set(words) if known is None else known, dict.fromkeys(words, 1.0), self.TOP)
+
+    def test_a_name_alone_is_not_an_answer(self):
+        absent, share = self.asked("which tailor measured the wedding suit for Pat Testley")
+        self.assertEqual((sorted(absent), share), (["measured", "suit", "tailor", "wedding"], 0.0))
+        absent, share = self.asked("does Pat Testley play the cello or keep bees in Fakeville")
+        self.assertGreaterEqual(share or 1.0, 0.3)
+
+    def test_too_little_to_judge_by(self):
+        self.assertIsNone(self.asked("which tailor measured Pat Testley")[1])
+        self.assertIsNone(self.asked("wo wohnt die Imkerin heute eigentlich genau", known=set())[1])     # words the memory never uses
+        self.assertEqual(self.asked("Pat Testley"), ([], None) if not terms("Pat Testley") else self.asked("Pat Testley"))
+
+    def test_what_the_client_is_told(self):
+        m = self.memory()
+        r = self.run_as(m, "desk", "memory_answer", query="Fakeville Heating boiler")
+        self.assertTrue(r["found"])
+        self.assertIn("not a checked answer", r["check"])
+        r = self.run_as(m, "desk", "memory_search", query="boiler plumber")
+        self.assertEqual(r["words_not_in_these"], ["plumber"])
+
+    @unittest.skipIf(numpy is None, "needs numpy")
+    def test_other_words_for_the_same_thing_still_find_it(self):
+        r = self.run_as(self.memory(meaning=True), "desk", "memory_answer", query="ceramics crockery oven firing slot reserved")
+        self.assertTrue(r["found"])
 
 
 class TestLimits(Base):

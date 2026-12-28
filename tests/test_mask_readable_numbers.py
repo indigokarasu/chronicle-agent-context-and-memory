@@ -1,0 +1,148 @@
+"""Numbers a person looks up stay readable; what opens something stays hidden. Every example is made up."""
+import json
+import random
+import time
+import unittest
+
+from engine.connectors import clean_record
+from engine.mask import mask, mask_all
+
+READABLE = [
+    "Member ID: 000123456789",
+    "Member Number 123456789 Account Number: 12345678901234",
+    "United MileagePlus number: AB123456",
+    "Mileage Plan # 123456789",
+    "Bonvoy points are added to your account, #123-456-789.",
+    "Subscriber ID XYZ901234567 Group number 12345678",
+    "Policy number: 1234-56-78901",
+    "Patient Name Sex M DOB 01/02/1970 Account Number: 12345678",
+    "Lab report Specimen ID 123 Acct #: 12345678",
+    "Your AWS account 123456789012",
+    "Claim number: 1234567890-001 for your homeowners insurance",
+    "Order number 112-1234567-1234567",
+    "Booking confirmation code: 482913 for your hotel stay, check-in Friday",
+    "Reservation code: 482913 at the restaurant",
+    "Contractors License #1234567",
+    "Life insurance license #0X12345",
+    "Customer number 4123456789012349",
+    "Library card no: 29999012345678",
+    "State Building Code 2022 applies",
+    "NAICS code: 111110",
+    "Condominium unit 108 Account Number: 123456789012345",
+    "Internet service. Account number 1234 56 789 0123456",
+    "Dept No 101 * Billing",
+    "Rewards number 6011 0009 9013 9424",
+    "Tracking number 1Z999AA12345676784",
+    "Home insurance policy, account number 1234567890",
+    "Electric utility bill, account number 1234567890",
+    "General contractor, home improvement. License # 1234567",
+    "Account number?\n+12025550101: let me look\n+12025550102: thanks",
+]
+HIDDEN = [
+    "Chase bank account number 000000123456789",
+    "Account number 12345678 Routing number 110000000",
+    "Brokerage account #1234-5678",
+    "IBAN DE89 3704 0044 0532 0130 00",
+    "Passport number: 123456789",
+    "Passport : US 123456789",
+    "SSN 123-45-6789",
+    "Member ID / SSN: 123-45-6789",
+    "EIN 12-3456789",
+    "Tax ID: 12-3456789",
+    "Driver License Number: D1234567",
+    "License number: D1234567",
+    "License #D1234567\nPat Example",
+    "Insurance card and driver's license number: D1234567",
+    "Visa 4111 1111 1111 1111 exp 09/28",
+    "Credit card number 4111111111111111",
+    "My rewards Visa card number 4111 1111 1111 1111",
+    "Card member account number 3714 496353 98431",
+    "Card Members: 4111 1111 1111 1111",
+    "CVV: 123",
+    "Your verification code is 482913",
+    "482913 is your Acme code",
+    "Email account confirmation code: 482913",
+    "Use confirmation code 482913 to sign in to your booking",
+    "Garage code is 4821",
+    "Door code to get inside the building #482.",
+    "Dial 4821# at the gate",
+    "password: hunter22",
+    "Wifi password: abc12345",
+    "One Time Password\n\n482913\n\nThis code will expire in 5 minutes",
+    "Gift card code: ABCD-123456-7890",
+    "Account number: 123456789",
+    "Example Bank, member FDIC. Account number: 1234 5678 9012",
+    "Wire to beneficiary account 123456789012",
+    "Risk Free CD Account Number: 12345-67890. Order more checks online",
+    "Rental car insurance form. Name, license number: D1234567",
+    "Home inspection visit. Bring a license, license number D1234567",
+    "Hotel check-in, agent on duty. License number: 123456789",
+    "PIN: 4821",
+    "Meeting passcode: 482913",
+    "Credit union member. Checking account 123456789012",
+    "Member password: hunter22x",
+    "Customer PIN: 4821",
+    "API key: sk-ant-abcdefghijklmnop1234567890",
+]
+
+
+def record(title, text):
+    return json.dumps(clean_record({"id": "1", "type": "mail", "title": title, "text": text}, "mail", ("mail",)), ensure_ascii=False)
+
+
+class TestReadableNumbers(unittest.TestCase):
+    def test_a_number_someone_looks_up_stays(self):
+        for s in READABLE:
+            with self.subTest(s):
+                self.assertEqual(mask(s), s)
+
+    def test_what_opens_something_is_hidden(self):
+        for s in HIDDEN:
+            with self.subTest(s):
+                self.assertIn("«hidden: ", mask(s))
+
+    def test_the_title_says_whose_account_it_is(self):
+        text = "Account number: 123456789"
+        self.assertIn("«hidden", mask(text))
+        self.assertEqual(mask(text, about="Your water utility statement"), text)
+        self.assertIn("«hidden", mask(text, about="Your savings statement"))
+        self.assertIn(text, record("Your water utility statement", text))
+        self.assertEqual(mask_all({"title": "Your water utility statement", "text": text})["text"], text)
+
+    def test_masking_twice_changes_nothing_more(self):
+        for s in READABLE + HIDDEN:
+            with self.subTest(s):
+                self.assertEqual(mask(mask(s)), mask(s))
+
+
+class TestNamedOnce(unittest.TestCase):
+    """a secret with a label in one place is hidden in the whole record"""
+
+    def test_title_second_line_and_link(self):
+        for title, text, secret in (
+                ("482913: your Acme login code", "Hello", "482913"),
+                ("New code 482913", "Your sign-in code: 482913\nIt expires in 10 minutes", "482913"),
+                ("Wifi", "Network Acme password: barclay99x thanks. The passkey is barclay99x", "barclay99x"),
+                ("Passport", "Passport number: 123456789. See https://x.test/?p=123456789", "123456789")):
+            with self.subTest(title):
+                self.assertNotIn(secret, record(title, text))
+
+    def test_a_phone_number_and_a_member_number_stay(self):
+        self.assertIn("5550100199", record("Call", "Meeting PIN: 5550100199\nToll free 5550100199"))
+        self.assertIn("000123456789", record("Health plan", "Member ID: 000123456789. Card 000123456789"))
+
+
+class TestSpeed(unittest.TestCase):
+    def test_a_long_text_does_not_stall(self):
+        r = random.Random(7)
+        words = ("account number code verify sign in login password expires member bank card # * | = - \n \n\n pin door gate your the is : 482913 "
+                 "12 3456 7890123 passport routing claim id access").split(" ")
+        for text in (" ".join(r.choice(words) for _ in range(12000)), "verification " * 6000, "code\n" * 12000, "password \n" * 8000,
+                     "1 " * 30000, "account number " * 5000, "-" * 60000, "\n" * 60000):
+            t = time.monotonic()
+            mask(text)
+            self.assertLess(time.monotonic() - t, 20, text[:40])
+
+
+if __name__ == "__main__":
+    unittest.main()

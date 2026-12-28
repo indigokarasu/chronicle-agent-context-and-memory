@@ -55,7 +55,7 @@ from .access import DEFAULT_ACL, validate_subject_grounding
 from .config import INFERENCE_TRUST
 from .federation import CapabilityProvider
 from .mask import VERSION as MASK_VERSION
-from .mask import mask, mask_all
+from .mask import again, mask, mask_all
 from .substance import refusal
 
 logger = logging.getLogger("chronicle.connectors")
@@ -112,14 +112,17 @@ def clean_record(raw, source: str, types=()) -> dict:
     rtype = raw.get("type")
     if not isinstance(rtype, str) or (types and rtype not in types):
         raise ValueError("record %r has a type describe() does not list: %r" % (rid, rtype))
-    out = {"id": rid, "type": rtype, "source": source}
+    out, seen = {"id": rid, "type": rtype, "source": source}, {"hid": {}, "ok": set()}
     for k, size in _RECORD_TEXT.items():
         v = raw.get(k)
         if v is None or v == "":
             continue
         if not isinstance(v, str):
             raise ValueError("record %r: %s must be text" % (rid, k))
-        out[k] = mask(v[:size])
+        out[k] = mask(v[:size], about=str(raw.get("title") or ""), seen=seen)
+    for k in ("title", "text") if seen["hid"] else ():      # a code named in the text may stand bare in the title
+        if k in out:
+            out[k] = again(out[k], seen)
     for k in ("when", "updated"):
         v = raw.get(k)
         if v:

@@ -19,6 +19,8 @@ try:
 except ImportError:                 # optional: without it, search goes by words only
     np = None
 
+from .settings import PIECES
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS docs(n INTEGER PRIMARY KEY, source TEXT, rid TEXT, passage INTEGER, type TEXT, day TEXT,
@@ -33,8 +35,12 @@ CREATE TRIGGER IF NOT EXISTS docs_out AFTER DELETE ON docs BEGIN
   INSERT INTO words(words, rowid, title, body) VALUES('delete', old.n, old.title, old.body); END;
 CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v TEXT);
 """
-PIECE, PIECES = 900, 48             # characters in one passage, passages kept of one record
-RECIPE = "1/%d/%d" % (PIECE, PIECES)
+PIECE = 900                         # characters in one passage; settings.py says how many are kept of one record
+
+
+def recipe(pieces: int = PIECES) -> str:
+    """How rows are cut. A record whose rows were cut another way is read again."""
+    return "1/%d/%d" % (PIECE, pieces)
 
 
 def norm(s) -> str:
@@ -110,19 +116,22 @@ class Index:
         c.execute("INSERT INTO state VALUES('generation', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1")
 
     @staticmethod
-    def put(c, record: dict, one_per_title: bool, split, fingerprint: str) -> None:
+    def put(c, record: dict, one_per_title: bool, split, fingerprint: str, pieces: int = PIECES) -> None:
         """Replace one record's rows. `split` cuts a long text into passages (engine/passages.py)."""
         source, rid = record["source"], record["id"]
+        kept = {(t, b): (m, v) for t, b, m, v in c.execute(
+            "SELECT title, body, model, vec FROM docs WHERE source=? AND rid=? AND vec IS NOT NULL", (source, rid))}
         c.execute("DELETE FROM docs WHERE source=? AND rid=?", (source, rid))
         title, text = record.get("title") or "", record.get("text") or ""
-        pieces = split(text, PIECE, PIECES) or [""]
+        pieces = split(text, PIECE, pieces) or [""]
         own = "g|" + record["group"] if record.get("group") else "r|" + rid
         grp = "%s|%s" % (source, "t|" + norm(title) if one_per_title and norm(title) else own)
         d = str(record.get("when") or record.get("updated") or "")[:10]
         c.executemany(
-            "INSERT INTO docs(source,rid,passage,type,day,title,body,grp,link,ref,hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO docs(source,rid,passage,type,day,title,body,grp,link,ref,hash,model,vec) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(source, rid, i if len(pieces) > 1 else None, record["type"], d, title, p, grp, record.get("link"),
-              record.get("source_ref"), fingerprint) for i, p in enumerate(pieces)])
+              record.get("source_ref"), fingerprint, *kept.get((title, p), (None, None)))      # the same words keep their vector
+             for i, p in enumerate(pieces)])
 
 
 def embed_text(title, body) -> str:

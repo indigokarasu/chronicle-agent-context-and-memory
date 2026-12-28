@@ -46,9 +46,9 @@ def phrase(s) -> str:
     return '"%s"' % " ".join(words) if words else ""
 
 
-def window(text, words, size) -> str:
+def window(text, words, size, about="") -> str:
     """the part of a long text around the question's words"""
-    text = mask((text or "").strip())            # before cutting: a secret's label may lie outside the window
+    text = mask((text or "").strip(), about=about or "")            # before cutting: a secret's label may lie outside the window
     if len(text) <= size:
         return text
     low, best = text.lower(), 0
@@ -150,7 +150,7 @@ class Recall:
     def search(self, query, limit, sources, readable, *, exact=None, hide=None) -> dict:
         """-> {"results", "close_match"}; `exact` keeps only what contains that phrase, `hide(source)` gives
         the rule for what must be left out"""
-        words = terms(query)
+        words, have = terms(query), {}
         q, tag, note = self._query_vector(query)
         rows, m = self._memories(tag)
         found, total, hold = [], len(rows), {w: {i for i, r in enumerate(rows) if stem(w).search(r["hay"])} for w in words}
@@ -167,11 +167,14 @@ class Recall:
         found += self._saved(rows, m, q, hold, weight, words, readable, exact, hide("memory") if hide else None)
         found.sort(key=lambda r: -r["score"])
         out = self._mix(found, limit)
-        close = any(r["close"] for r in found[:5])
+        absent, share = self._asked(query, words, {w for w in words if have.get(w) or hold[w]}, weight, found[:5])
+        # near only by its names: not one of them speaks of what was asked
+        close = any(r["close"] for r in found[:5]) and not (share is not None and share < 0.3)
         for r in out:
-            r["text"] = window(r["text"], words, self.k["text_chars"])
+            r["text"] = window(r["text"], words, self.k["text_chars"], r.get("title"))
+        self._heads(out)
         return {"results": [{k: v for k, v in r.items() if v not in (None, "")} for r in out], "close_match": close,
-                **({"note": note} if note else {})}
+                **({"words_not_in_these": absent} if absent else {}), **({"note": note} if note else {})}
 
     def _weights(self, words, have, hold, total) -> dict:
         """how much each word of the question says: rare words more, words in every tenth row nothing"""
@@ -301,6 +304,38 @@ class Recall:
         return res[:40]
 
     @staticmethod
+    def _asked(query, words, known, weight, top) -> tuple:
+        """(the question's words that none of the best results holds, how much of what was asked the best one holds)
+
+        Names are left out: "which bus did Pat Testley take" is close to everything about Pat Testley. The share goes
+        by the words that the memory uses somewhere (`known`), because a question may be asked in other words than
+        the records, or in another language. It is None with fewer than four of them: too little to judge by."""
+        names = {w.lower() for w in re.findall(r"(?<=\s)[A-Z][\w'\u2019-]+", query)}
+        names |= {re.sub(r"['\u2019]s$", "", w) for w in names}
+        asked = [w for w in words if w not in names]
+        texts = [("%s %s" % (r.get("title") or r.get("about") or "", r["text"])).lower() for r in top]
+        if not asked or not texts:
+            return [], None
+        rx = {w: stem(w) for w in asked}
+        absent = [w for w in asked if not any(rx[w].search(t) for t in texts)]
+        judge = [w for w in asked if w in known]
+        total = sum(weight.get(w, 0.0) for w in judge)
+        if len(judge) < 4 or not total:
+            return absent, None
+        return absent, max(sum(weight.get(w, 0.0) for w in judge if rx[w].search(t)) for t in texts) / total
+
+    def _heads(self, out) -> None:
+        """a passage from the middle of a record starts with the record's own columns, such as who wrote the mail and when"""
+        if not self.index.exists():
+            return
+        with self.index.reader() as c:
+            for r in out:
+                row = c.execute("SELECT body FROM docs WHERE source=? AND rid=? AND passage=0", (r.get("source"), str(r.get("id")))).fetchone()
+                m = row and re.match(r"(?:[a-z][a-z ]{1,24}: [^\n]{1,200}(?:\n|$)){1,8}", row[0] or "")
+                if m and m[0].split("\n", 1)[0] not in r["text"]:
+                    r["text"] = mask(m[0], about=r.get("title") or "") + r["text"]
+
+    @staticmethod
     def _mix(res, limit) -> list:
         """at most about 60% of a short list from one source, unless nothing else is left"""
         cap, n, first, rest = max(2, math.ceil(limit * 0.6)), {}, [], []
@@ -346,7 +381,7 @@ class Recall:
                             break
                         found += 1
                         cards.append({"source": source, "type": typ, "card": True, "title": title, "when": day,
-                                      "text": window(body, [], self.k["text_chars"]), "id": rid, "link": link})
+                                      "text": window(body, [], self.k["text_chars"], title), "id": rid, "link": link})
         have = {(x["source"], x["id"]) for x in cards}
         rest = [r for r in self.search(name, limit, sources, readable, exact=exact, hide=hide)["results"]
                 if (r["source"], r.get("id")) not in have]
