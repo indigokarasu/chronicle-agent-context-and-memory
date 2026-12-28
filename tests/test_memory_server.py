@@ -175,10 +175,11 @@ class TestPassages(Base):
         m = self.memory()
         c = m.index.writer()
         try:
-            c.execute("INSERT INTO docs(source,rid,passage,type,day,title,body,grp) "
-                      "VALUES('letters','zz',0,'letter','','T','From: Pat Testley\nDate: Tuesday','g')")
-            self.assertEqual(m.recall._head(c, {"source": "letters", "id": "zz", "title": "T", "text": "later"}),
-                             "From: Pat Testley\nDate: Tuesday\n")
+            for body, head in (("From: Pat Testley\nDate: Tuesday", "From: Pat Testley\nDate: Tuesday\n"),
+                               ("A story of a kiln.\n\nIt was hot.", "A story of a kiln.\n"), ("word " * 100, "word " * 39 + "word\n")):
+                c.execute("DELETE FROM docs WHERE rid='zz'")
+                c.execute("INSERT INTO docs(source,rid,passage,type,day,title,body,grp) VALUES('letters','zz',0,'letter','','T',?,'g')", (body,))
+                self.assertEqual(m.recall._head(c, {"source": "letters", "id": "zz", "title": "T", "text": "later"}), head)
         finally:
             c.rollback()
             c.close()

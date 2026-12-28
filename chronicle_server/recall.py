@@ -333,7 +333,9 @@ class Recall:
     def _head(c, r) -> str:
         """the first lines of the record that a later passage is from, such as who wrote the mail and when"""
         row = c.execute("SELECT body FROM docs WHERE source=? AND rid=? AND passage=0", (r["source"], r["id"])).fetchone()
-        m = row and re.match(r"(?:[A-Za-z][A-Za-z -]{0,24}: [^\n]{1,200}(?:\n|$)){1,8}", row[0] or "")
+        body = (row and row[0] or "").strip()
+        # "from: ..." and "date: ..." as far as they go, or else the first line
+        m = re.match(r"(?:[A-Za-z][A-Za-z -]{0,24}: [^\n]{1,200}(?:\n|$)){1,8}|[^\n]{1,200}(?!\S)", body)
         if not m or m[0].split("\n", 1)[0] in r["text"]:
             return ""
         return mask(m[0], about=r["title"] or "").rstrip() + "\n"
