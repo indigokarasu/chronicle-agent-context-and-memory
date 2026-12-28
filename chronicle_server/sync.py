@@ -11,6 +11,7 @@ import time
 
 from engine.connectors import ConnectorError, now
 from engine.embeddings import EmbeddingsUnavailable, embedder_model_tag, pack
+from engine.mask import VERSION as MASK_VERSION
 from engine.passages import split_passages
 
 from .index import RECIPE, Index, embed_text, np
@@ -73,8 +74,10 @@ def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
     cut = "%s/%d:" % (RECIPE, spec["one_per_title"])
     have = dict(c.execute("SELECT DISTINCT rid, hash FROM docs WHERE source=?", (name,)))
     known = {rid: h[len(cut):] for rid, h in have.items() if h.startswith(cut)}
-    key = "cursor:" + name
-    since = (c.execute("SELECT v FROM state WHERE k=?", (key,)).fetchone() or (None,))[0] if have else None
+    key, made, by = "cursor:" + name, "made_by:" + name, cut + MASK_VERSION
+    state = dict(c.execute("SELECT k, v FROM state WHERE k IN (?,?)", (key, made)))
+    # a source that lists only what changed starts over when its rows were cut or masked by other rules
+    since = state.get(key) if have and state.get(made) == by else None
     start, n, seen, full, partial = since, {"new": 0, "changed": 0, "gone": 0}, set(), False, False
     try:
         while True:
@@ -100,7 +103,8 @@ def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
         for rid in gone:
             c.execute("DELETE FROM docs WHERE source=? AND rid=?", (name, rid))
         n["gone"] += len(gone)
-        for k, v in ((key, start if partial else None if full else r["next"]), ("refreshed:" + name, now())):
+        for k, v in ((key, start if partial else None if full else r["next"]), (made, state.get(made) if partial else by),
+                     ("refreshed:" + name, now())):
             if v:
                 c.execute("INSERT OR REPLACE INTO state VALUES(?,?)", (k, v))
             else:
@@ -194,7 +198,7 @@ def refresh(settings, index, hub, embedder, *, only=None, accept_shrink=False, m
             for (name,) in c.execute("SELECT DISTINCT source FROM docs").fetchall():
                 if name not in known:               # taken out of the settings: out of the index too
                     c.execute("DELETE FROM docs WHERE source=?", (name,))
-                    c.executemany("DELETE FROM state WHERE k=?", [(k + name,) for k in ("cursor:", "refreshed:", "as_of:")])
+                    c.executemany("DELETE FROM state WHERE k=?", [(k + name,) for k in ("cursor:", "made_by:", "refreshed:", "as_of:")])
                     index.touch(c)
                     rep["sources"][name] = {"removed": True}
             c.commit()

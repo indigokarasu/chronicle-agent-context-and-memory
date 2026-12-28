@@ -270,9 +270,9 @@ give one full list after the options changed.
 
 **Chronicle hides secrets that look like secrets.** It replaces passwords, one-time codes, PINs, card
 and bank numbers, US government ID numbers, API keys and sign-in links with `«hidden: password»` and
-the like, in the index and in every direct read. It works with patterns, so it misses some: a code
-that is spelled out ("four eight two one"), a password with no word beside it that says so, or an
-announcement in another language. If your store has a place for secrets, leave that place out.
+the like, in the index and in every direct read. It works with patterns, so it misses some, such as a
+password with no word beside it that says so. If your store has a place for secrets, leave that place
+out.
 
 **Keep sign-ins away from the data.** Take the path of a sign-in file in `options`. Never return
 anything from it, and never read a table that holds keys or tokens.

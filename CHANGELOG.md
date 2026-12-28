@@ -3,6 +3,23 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.14.1
+
+Chronicle hides more codes and passwords in what it reads from your other apps. If you connect messages, mail or voicemails, update.
+
+**Fixed**
+
+- **More codes and passwords are hidden.** Until now these could get through: a code that a voicemail transcript spells out ("4 8 2 1" or "four eight two one"), a code on its own line in a mail, the answer to "What's the code?" in a chat, "OTP 482913", and codes announced in Spanish, German, French and a few other languages. Of 39 made-up examples, 5.14.0 hid 18 and this version hides 37. It still works with patterns, so a password with nothing around it that says so can pass.
+- **New rules now reach old text.** A connected source that lists only what changed kept the text it had, hidden by the older rules. It is now read again from the start when the rules change.
+
+**When you update**
+
+The next refresh reads and embeds all connected records again, once. With tens of thousands of records that can take a while. Until it finishes, search by word covers everything, and search by meaning covers what has been embedded so far.
+
+**Also**
+
+- `docs/connectors.md` is now a full specification for writing a connector, and a test runs its examples.
+
 ## 5.14.0
 
 Chronicle can now be installed as a Claude plugin, and any agent can start the memory server with one entry in its settings. Nothing changes for a Hermes install.
