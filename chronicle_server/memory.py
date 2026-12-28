@@ -13,6 +13,7 @@ from pathlib import Path
 from engine import access
 from engine.connectors import ConnectorError, connector_tools, load, now
 from engine.core import ChronicleCore
+from engine.embeddings import VECTOR_TABLES, HashingEmbedder, is_usable_model_tag, split_model_tag
 from engine.mask import mask_all
 
 from . import __version__
@@ -76,6 +77,7 @@ class Memory:
         cfg = settings.engine_config()
         cfg["principals"] = {}
         self.core = ChronicleCore(str(settings.home / "engine"), cfg, embedder_probe=embedder_probe)
+        self.kept = self._keep_real_vectors()
         self.hub = self.core.connectors
         for s in settings.sources:
             try:
@@ -93,6 +95,22 @@ class Memory:
         self.pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="tool")
         self.ro_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="readonly",
                                           initializer=self._readonly_thread)
+
+    def _keep_real_vectors(self):
+        """A new folder searches by words, with the engine's own word vectors. When such a folder is pointed at a
+        memory whose vectors a real model made, upkeep would replace those one by one. Returns that model's name."""
+        if not isinstance(self.core.embedder, HashingEmbedder):
+            return None
+        c, most = self.core.store._conn(), (0, None)
+        for t in VECTOR_TABLES:
+            for tag, n in c.execute("SELECT model, count(*) FROM %s WHERE embedding IS NOT NULL GROUP BY model" % t):
+                if is_usable_model_tag(tag) and split_model_tag(tag)[0] != split_model_tag(self.core.embedder.model_tag())[0]:
+                    most = max(most, (n, split_model_tag(tag)[0]))
+        self.core.health.keep_vectors = bool(most[1])
+        if most[1]:
+            log.warning("this memory's vectors were made with %s, and the settings say to search by words. They are left as they "
+                        "are. To use them, set engine.embeddings.model to %s", most[1], most[1])
+        return most[1]
 
     def _readonly_thread(self):
         """Read clients run on threads whose database connection cannot write, whatever the code does."""

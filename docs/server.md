@@ -308,6 +308,35 @@ sqlite3 ~/.chronicle/chronicle.db ".backup '/path/to/backup.db'"
 its arguments, secrets hidden (without them in a folder that `--setup` made). Set `"log": {"arguments": false}` to leave the arguments out,
 or `"calls": false` for no log.
 
-To give other agents the memory your Hermes already has, on the same computer, set `db` in
-`config.json` to the full path of its `chronicle.db` and `maintenance` to `false`, because
-Hermes does the upkeep.
+## Open a memory you already have
+
+A new install does not have to start empty. If you used Chronicle before, in Hermes or with an older
+server, list the memories on this computer:
+
+```bash
+python3 -m chronicle_server use
+```
+
+Then open one, and name the agent that is to use it:
+
+```bash
+python3 -m chronicle_server use ~/.hermes/commons/db/chronicle/chronicle.db --client claude
+```
+
+Restart the agent, or the server if you run one. What the command does:
+
+- **It copies the file first**, to `backups/` in the server's folder, and checks that the copy is sound.
+  The settings from before are copied there too. To go back, put that `config.json` back.
+- **It keeps the embeddings.** It looks up which model made them and puts that model in the settings. If
+  the model answers on this computer, search by meaning works at once and nothing is embedded again. If it
+  does not, search goes by words until it does, and nothing replaces the embeddings in the meantime.
+- **It lets the agent read everything in it**, and correct and forget it, whoever saved it. An agent that
+  can only read stays that way. To allow less, change `reads` and `can_change` in `clients.json`.
+
+A memory that Hermes uses can stay in Hermes: both work with the same file, and Hermes goes on doing the
+upkeep. If Chronicle in Hermes is too old for that, the command says so and changes nothing.
+
+Add `--copy` to work with a copy and leave the original alone. From then on the two are separate.
+
+If the server's folder already holds memories, they stay in their own file. The command does not merge two
+memories, and it opens only databases that Chronicle made.

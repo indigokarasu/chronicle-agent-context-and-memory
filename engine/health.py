@@ -64,6 +64,10 @@ class HealthEngine:
         self.core = core
         self.store = core.store
         self.cfg = core.cfg
+        # Set by a host that knows the active embedder is only a stand-in for the
+        # model that made the stored vectors (chronicle_server/memory.py): the heal
+        # then leaves them alone instead of converging the store onto the stand-in.
+        self.keep_vectors = False
 
     def run(self) -> dict:
         gf = self.cfg.get("health.ghost_fact", {"confidence_min": 0.8, "age_days": 14})
@@ -586,7 +590,7 @@ class HealthEngine:
                 # condition without knowing this method exists: a REFUSED heal
                 # otherwise reports the same zeros as a clean store (A0g).
                 "vectors_width_refused": 0}
-        if embedder is None or not hasattr(embedder, "model"):
+        if embedder is None or not hasattr(embedder, "model") or self.keep_vectors:
             return zero
 
         # Vectors are recorded through embeddings.embedder_model_tag(), not the

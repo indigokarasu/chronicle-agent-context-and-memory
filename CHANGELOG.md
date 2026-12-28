@@ -3,6 +3,18 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.15.0
+
+A new install can open the Chronicle memory you already have, with its embeddings. Nothing changes for a Hermes install.
+
+**Added**
+
+- **`python3 -m chronicle_server use`** lists the Chronicle memories on your computer. With the path of one, it opens that memory in place of an empty one. It copies the file first, keeps the embeddings and the model that made them, and lets the agent you name read what is in it. Add `--copy` to leave the original alone. In the Claude plugin, say "Use the Chronicle memory I already have". `docs/server.md` has the details.
+
+**Fixed**
+
+- If you pointed the memory server at an older memory by hand, a new install replaced its embeddings, bit by bit, with simpler ones made from the words. It now leaves them as they are and says in its log which model to set.
+
 ## 5.14.1
 
 Chronicle hides more codes and passwords in what it reads from your other apps. If you connect messages, mail or voicemails, update.

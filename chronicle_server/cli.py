@@ -98,6 +98,29 @@ def c_client(a):
         print(token)
 
 
+def c_use(a):
+    """Without a path, say which memories are on this computer."""
+    from . import existing as ex
+    if not a.path:
+        found = ex.places()
+        for f in found:
+            try:
+                seen = ex.look(f)
+                print("%s\n    %s, last change %s" % (f, ex.count(seen["memories"]), str(seen["newest"] or "unknown")[:10]))
+            except SettingsError as e:
+                print("%s\n    %s" % (f, e))
+        if not found:
+            print("No Chronicle memory in the usual places. Give the path of its chronicle.db.")
+        return
+    name = a.client
+    if not name:
+        known = list(cl.read(a.home / "clients.json"))
+        if len(known) != 1:
+            raise SettingsError("say which agent is to use it: --client NAME")
+        name = known[0]
+    print("\n".join(ex.use(a.home, ex.find(a.path), name, a.copy)))
+
+
 # -- running
 
 def open_memory(a):
@@ -301,6 +324,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--reads", default="", help='whose memories it reads besides its own: names, or "*" for everyone\'s')
     p.add_argument("--sources", default="", help='connected sources it reads: names, or "*" for all')
     p.add_argument("--can-change", choices=["own", "any"], default="own", help="which memories it may correct or forget")
+    p = add("use", c_use, "open a memory you already have, from Hermes or an older Chronicle; without a path, list the ones on this computer")
+    p.add_argument("path", nargs="?", help="its chronicle.db, or the folder that holds it")
+    p.add_argument("--client", help="the agent that may read and change it (not needed when there is only one)")
+    p.add_argument("--copy", action="store_true", help="work with a copy, and leave the original to whoever uses it now")
     p = add("serve", c_serve, "run the server over HTTP, or over stdio for one client")
     p.add_argument("--stdio", action="store_true")
     p.add_argument("--client", help="with --stdio: which client this is")
