@@ -150,6 +150,17 @@ class TestTheWholeRecord(unittest.TestCase):
                 self.assertNotIn(secret, json.dumps(mask_all({"title": title, "text": text})))
                 self.assertNotIn(secret, json.dumps(mask_all({"results": [{"text": text, "title": title}]})))
 
+    def test_a_payment_card_near_a_friendly_word(self):
+        for text in ("cc# to order it for your cell. 4111111111111111 09/28 123", "The one for my cell. 4111111111111111 09/28",
+                     "pay for the phone with 4111111111111111", "The customer paid with 4111111111111111 today",
+                     "Your order was charged to 4111111111111111", "Pat is a member, use 4111 1111 1111 1111"):
+            with self.subTest(text):
+                self.assertNotIn("1111", mask(text))
+        for text in ("Customer number 4111111111111111", "Your loyalty card number is 4111111111111111", "Meeting ID: 4111111111111111",
+                     "Tel: +4111111111111111"):
+            with self.subTest(text):
+                self.assertEqual(mask(text), text)
+
     def test_every_text_field_of_a_record(self):
         r = clean_record({"id": "1", "type": "mail", "title": "Account details", "source_ref": "Customer account number: 123456789",
                           "group": "Checking account number: 123456789"}, "mail", ("mail",))

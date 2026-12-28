@@ -184,6 +184,8 @@ _LABEL = (
     r"|health plan|group|rx ?(?:bin|grp|group|pcn)|customer|client|patient|medical record|mrn?|specimen|order|booking|reservation|itinerary|confirmation|ticket|record locator|reference|case|claim"
     r"|invoice|tracking|shipment|aws|hoa|parcel|permit|provider|npi|library)")
 _NEAR = re.compile(r"(?i)\b" + _LABEL + r"\b[^\d\n«»]{0,28}?(?:\n[^\d\n«»]{0,12})?$")
+_TIGHT = re.compile(r"(?i)\b(?:" + _LABEL + r"|club|id|control|barcode|meeting|imei|serial)(?:['’]s)?"
+                    r"(?:[ \-/_*]{0,3}\b(?:card|account|program|plan|club|id|number|num|no|nr|code|control|is))*[^\w\n«»]{0,6}(?:\n[^\w\n«»]{0,12})?$")
 _NEVER = re.compile(r"(?i)\b(?:ssn|social security|passport|tax|ein|itin|driver|password|passcode|pin|otp|verif\w*|cvv2?|bank|routing|checking|savings|iban|beneficiary|visa|mastercard|amex|credit|debit|gift)\b")
 _LOGIN = re.compile(r"(?i)\b(?:sign(?:ing)?[ -]?(?:in|up)|log(?:ging)?[ -]?(?:in|on)|login|verif\w*|otp|one[- ]?time|authenticat\w*|2fa|expires?|security|password|don.t share|never share|access code)\b"
                     r"|(?i:e-?mail|gmail|outlook|icloud) account")
@@ -221,9 +223,14 @@ def _readable(kind, rx, text, a, b, about=""):
         return not _BANK.search(here) and not _BANK.search(about) and bool(_OTHER.search(here))
     if kind == "card number":
         around = text[max(0, a - 90):a] + " # " + text[b:b + 60]
-        if _PAYCARD.search(about) or re.search(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit|debit|cvv2?|cvc|exp(?:iry|ires|iration)?\.?|card ?(?:holder|member)s?|billing)\b", around):
+        # "cc# to order it for your cell. 4111 ... 09/28 123": a card's date after it, or "cc" before it
+        if _PAYCARD.search(about) or re.search(r"(?i)\bcc ?(?:#|no\b|num)", around) or re.match(r"\W{0,4}(?:0?[1-9]|1[0-2]) ?[/\-] ?\d{2}(?:\d\d)?(?!\d)", text[b:b + 14]):
             return False
-        return label or bool(re.search(r"(?i)\b(?:club|loyalty|rewards?|member(?:ship)?|library|id|control number|tel|telefon|telefax|fax|phone|cell|mobile|barcode|meeting id|imei|serial)\b[^\d\n]{0,30}$", near))
+        if re.search(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit|debit|cvv2?|cvc|exp(?:iry|ires|iration)?\.?|card ?(?:holder|member)s?|billing)\b", around):
+            return False
+        # the label has to stand right before it: "the customer paid with 4111 ..." is about a card
+        return (not _NEVER.search(near[-45:]) and bool(_TIGHT.search(near))) or bool(
+            re.search(r"(?i)\b(?:tel|telefon|telefax|fax|phone|cell|mobile)(?: (?:number|no))?[.:#]{0,2} ?\+?$", near))
     if kind == "government ID number":
         # a post office box, unless the number is written as a Social Security number is
         if re.search(r"(?i)\bp\.? ?o\.? ?box[^\w]{0,4}$", near):
@@ -279,7 +286,7 @@ def again(text, seen):
 # Changes with the rules: text hidden by older rules can be told from text hidden by these.
 READABLE = 2                        # raise it when _readable() or again() changes what they decide
 VERSION = hashlib.sha256("\n".join([r.pattern for _k, r, _g in RULES]
-                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _NEAR, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER)]
+                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _NEAR, _TIGHT, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER)]
                                    + [str(READABLE)]).encode()).hexdigest()[:12]
 
 
