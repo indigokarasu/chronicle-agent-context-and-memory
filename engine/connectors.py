@@ -55,7 +55,7 @@ from .access import DEFAULT_ACL, validate_subject_grounding
 from .config import INFERENCE_TRUST
 from .federation import CapabilityProvider
 from .mask import VERSION as MASK_VERSION
-from .mask import mask, mask_all
+from .mask import again, mask, mask_all
 from .substance import refusal
 
 logger = logging.getLogger("chronicle.connectors")
@@ -65,7 +65,7 @@ READS = ("describe", "health", "get", "search", "changes")
 REQUIRED = ("describe", "health", "get", "search")
 METHODS = READS + ("propose", "act")
 MAX_LIMIT = 500
-MAX_TEXT = 200_000
+MAX_TEXT = 900_000                    # as much as 1000 passages of the memory server can hold
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}.*)?$")
 _RECORD_TEXT = {"title": 500, "text": MAX_TEXT, "source_ref": 500, "group": 300}
@@ -112,22 +112,28 @@ def clean_record(raw, source: str, types=()) -> dict:
     rtype = raw.get("type")
     if not isinstance(rtype, str) or (types and rtype not in types):
         raise ValueError("record %r has a type describe() does not list: %r" % (rid, rtype))
-    out = {"id": rid, "type": rtype, "source": source}
+    out, seen = {"id": rid, "type": rtype, "source": source}, {"hid": {}, "ok": set(), "sure": set()}
     for k, size in _RECORD_TEXT.items():
         v = raw.get(k)
         if v is None or v == "":
             continue
         if not isinstance(v, str):
             raise ValueError("record %r: %s must be text" % (rid, k))
-        out[k] = mask(v[:size])
+        out[k] = mask(v[:size], about=str(raw.get("title") or ""), seen=seen)
+    link = raw.get("link")
+    found = {"hid": {}, "ok": set(), "sure": set()}
+    if isinstance(link, str) and mask(link, seen=found) != link:        # a number that only the link calls an account
+        seen["hid"].update({v: kind for v, kind in found["hid"].items() if kind in ("card number", "government ID number", "bank account or routing number")})
+    for k in _RECORD_TEXT if seen["hid"] else ():           # a code named in the text may stand bare in the title
+        if k in out:
+            out[k] = again(out[k], seen)
     for k in ("when", "updated"):
         v = raw.get(k)
         if v:
             if not isinstance(v, str) or not DATE.match(v):
                 raise ValueError("record %r: %s must start YYYY-MM-DD" % (rid, k))
             out[k] = v
-    link = raw.get("link")
-    if isinstance(link, str) and re.match(r"https?://\S+$", link) and mask(link) == link:
+    if isinstance(link, str) and re.match(r"https?://\S+$", link) and mask(link) == link == again(link, seen):
         out["link"] = link
     return out
 

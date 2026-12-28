@@ -15,6 +15,7 @@ from pathlib import Path
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 RESERVED = {"default", "system", "memory", "_sources"}
+PIECES = 48                          # passages kept of one record, unless its source says otherwise
 
 DEFAULTS = {
     "title": "Shared memory",
@@ -41,7 +42,7 @@ RECALL = {
     "skip": r"^\s*(\[(?:system|important|continuing)\b|\{\s*\"|<untrusted)",
 }
 
-SHARED = {"name", "cards", "demote", "min_keep", "one_per_title", "stale_days"}
+SHARED = {"name", "cards", "demote", "min_keep", "one_per_title", "passages", "stale_days"}
 CONNECTOR = SHARED | {"connector", "options", "propose", "actions"}
 TABLE = SHARED | {"path", "table", "type", "id_column", "title_column", "columns", "date_column",
                   "created_column", "link_column", "text", "exclude"}
@@ -127,12 +128,15 @@ class Settings:
         d = s.get("stale_days", 0)
         if isinstance(d, bool) or not isinstance(d, (int, float)) or d < 0:
             raise SettingsError("%s: stale_days is a number of days, or 0 for never" % where)
+        n = s.get("passages", PIECES)
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 1000:
+            raise SettingsError("%s: passages is how many passages to keep of one record, 1 to 1000" % where)
         is_connector = "connector" in s
         _unknown(s, CONNECTOR if is_connector else TABLE, where)
         for k in ("connector",) if is_connector else ("path", "table", "id_column", "columns"):
             if not s.get(k):
                 raise SettingsError("%s needs %s" % (where, k))
-        out = {"cards": False, "demote": None, "min_keep": 0.9, "one_per_title": False, "stale_days": 0, **s}
+        out = {"cards": False, "demote": None, "min_keep": 0.9, "one_per_title": False, "passages": PIECES, "stale_days": 0, **s}
         if is_connector:
             out = {"options": {}, "propose": False, "actions": [], **out}
             out["connector"] = str(self.path(s["connector"]))

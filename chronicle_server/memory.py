@@ -39,7 +39,7 @@ TOOLS = [   # name, description, properties, required, read-only
      "one source." + SOONER,
      {"query": S, "limit": N, "source": S}, ["query"], True),
     ("memory_answer", "The few passages most likely to answer one specific question, for you to read: it does not write "
-     "the answer. found is false when nothing in the memory is close.", {"query": S}, ["query"], True),
+     "the answer. found is false when nothing in the memory is close. found: true can still mean that none of them says it.", {"query": S}, ["query"], True),
     ("memory_about", "What is known about one person, place, company or thing, by name: its own records first, then "
      "saved facts and the records that mention the name.", {"name": S}, ["name"], True),
     ("memory_list", "The saved memories themselves, newest first, without a search: for when the person asks what is saved. "
@@ -268,8 +268,9 @@ class Memory:
         r = self.recall.search(a["query"], 5, self.sources_of(client), self._readable(client), hide=self._hide(client))
         if not r["close_match"]:
             return {"found": False, "why": "nothing in the memory is close to this question",
-                    **({"note": r["note"]} if "note" in r else {})}
-        return {"found": True, "memories": r["results"]}
+                    **{k: r[k] for k in ("words_not_in_these", "note") if k in r}}
+        return {"found": True, "check": "the closest records, not a checked answer: if none of them says it, it is not known",
+                "memories": r["results"], **{k: r[k] for k in ("words_not_in_these", "note") if k in r}}
 
     def t_memory_about(self, client, a):
         r = self._engine(client, "ask_about", {"entity": a["name"]})

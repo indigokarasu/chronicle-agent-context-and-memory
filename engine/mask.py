@@ -9,6 +9,9 @@ passwords, PINs and door codes, one-time codes, gift card codes, the secret part
 sign-in and reset links, card numbers, bank account and routing numbers, and US
 government ID numbers. A hidden value reads `«hidden: <kind>»`.
 
+Numbers that a person looks up and that open nothing stay as they are: member, patient,
+customer, claim, loyalty, order and booking numbers.
+
 It is a filter over text, not a guarantee: a secret nobody labelled as one can pass.
 
 Stdlib only, no package-relative imports.
@@ -26,6 +29,12 @@ _DIGIT = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)"
 _WORK = r"(?! (?:review|freeze|base|change|merge|push|walk|sprint|jam|camp|class|club)\b)"
 _CODE = r"(?:pass|\b)(?:code|pin)s?\b|\bpassword\b|\bcombination\b|\botp\b|\bcodes?\b"
 _NOT = r"(?<!zip )(?<!zip)(?<!postal )(?<!area )(?<!country )(?<!promo )(?<!discount )(?<!error )(?<!status )(?<!dress )(?<!qr )(?<!bar )(?<!source )"
+# a booking's own code, too
+_NOT_TRIP = (r"(?<!zip )(?<!zip)(?<!postal )(?<!area )(?<!country )(?<!promo )(?<!discount )(?<!error )(?<!status )"
+             r"(?<!reservation )(?<!booking )(?<!confirmation )(?<!referral )(?<!coupon )")
+_LINE = r"[ \t\r*_=\-|>]*"               # what a mail puts around a number on a line of its own
+_DAY = r"(?!(?:19|20)\d\d[ \-])"
+_DIALLED = re.compile(r"(?<![\w#&;/=.\-])([*#]?\d{3,8})\s?[#*](?![\w*])")
 RULES = [
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), 0),
     ("API key or token", re.compile(
@@ -63,7 +72,7 @@ RULES = [
         r"(?i)\b(?:pin(?: code| number)?|cvv2?|cvc2?|security code|(?:door|gate|garage|entry|building|alarm|safe|lock ?box|lock|callbox|call box)"
         r" ?(?:code|combination|pin))[\"'`*]*\s*(?:is|=|:|#|-)?\s*[\"'`*#]*(\d{3,8})(?!\d|[./]\d)"), 1),
     # codes people pass on in a chat: "dial 1234#", or a number within a line or two of "the gate code"
-    ("PIN or door code", re.compile(r"(?<![\w#&;/=.\-])([*#]?\d{3,8})\s?[#*](?![\w*])"), 1),
+    ("PIN or door code", _DIALLED, 1),
     ("PIN or door code", re.compile(
         r"(?i)\b(?:door|gate|garage|entry|entrance|alarm|safe|lock ?box|key ?box|key ?pad|lock|buzzer|call ?box)\b[^\n]{0,20}?"
         r"\b(?:code|combination|pin|passcode)\b(?:(?!«)[\s\S]){0,120}?(?<![\d.$:/\-+(])(\d{4,8})(?![\d:/\-]|\.\d)"), 1),
@@ -120,6 +129,30 @@ RULES = [
     # other languages
     ("one-time code", re.compile(r"(?i)" + _NOT + r"\b(?:c[óo]digo|codice|(?:bestätigungs|sicherheits|verifizierungs|zugangs|einmal|verificatie|bevestigings|beveiligings|toegangs)?code|kod|kode|koodi)\b[^\d\n«]{0,40}?\b(?:es|é|è|est|lautet|ist|is|jest|er|on|:)\s*:?\s*(\d{4,8}|\d{3}[ \-]\d{3})\b(?![/\-]\d)"), 1),
     ("one-time code", re.compile(r"(?:验证码|驗證碼|認証コード|確認コード|인증번호|код)[^\d\n«]{0,12}(\d{4,8})(?!\d)"), 1),
+    # a code or a number on a line of its own under its label, in brackets or behind a "#", and as bank forms write them
+    ("one-time code", re.compile(r"(?i)(?:one[- ]?time|verification|verify|log-?in|sign-?in|authenticat\w*|\botp\b|passcode|access your account)[^«»]{0,300}?\n" + _LINE
+                                 + r"((?!(?:19|20)\d\d\s)\d{4,8}|\d{3}[ \-]\d{3})" + _LINE + r"(?=\n[^«»]{0,200}?(?:expire|valid|only be used|do not share|don't share|didn.t request|did not request|\d+ min))"), 1),
+    ("one-time code", re.compile(r"(?i)\b(?:otp|one[- ]?time (?:password|passcode|pin|code))\b[^\n«»]{0,120}\n" + _LINE + r"(?:\n" + _LINE + r"){0,3}([A-Z0-9]{4,10})" + _LINE + r"(?=\n)"), 1),
+    ("one-time code", re.compile(r"(?i)" + _NOT_TRIP + r"\bcodes?[*_]*\s*:[*_\s]*(\d{4,8}|\d{3}[ \-]\d{3})(?![\w/\-])(?=[^«»]{0,160}?(?:expire|valid for|sign|log|verif))"), 1),
+    ("password", re.compile(r"(?i)\b(?:password|passwd|passphrase|passcode|pw|p/w)[*_]*(?:[ \t]*[:=\-])?[ \t\r*_]*\n" + _LINE
+                            + r"((?=[^\s]*(?:\d|[@#$%^&]))(?!https?:|\[|<|«|\w+@)[^\s«»<>\[\]]{5,40})" + _LINE + r"(?=\n|$)"), 1),
+    ("password", re.compile(r"(?i)\b(?:pw|p/w|pass|passwd|wi-?fi(?: password| key| pass)?|network key)[*_]*\s*[:=][*_ \t]*((?=[^\s]*\d)(?!https?:)[^\s«»<>,;]{6,40})"), 1),
+    ("PIN or door code", re.compile(r"(?i)\b(?:door|gate|garage|entry|entrance|building|alarm|lock ?box|key ?box|key ?pad|buzzer|call ?box|safe)\b[^\n«»]{0,20}?\b(?:code|pin|combination|combo)\b"
+                                    r"[^\d«»$]{0,40}?[(\[#* ](\d{3,8})(?![\d,/:%]|\.\d|-\d)"), 1),
+    ("government ID number", re.compile(r"(?i)\bpassport\b[^\d«»]{0,30}?\b((?=[A-Z0-9]*\d{6})[A-Z]{0,2}\d{6,9})\b"), 1),
+    ("government ID number", re.compile(r"(?i)\b(?:ssn|social security|itin|ein|tax(?:payer)? ?id(?:entification)?)\b[*_ \t]*(?:number|no\.?|#)?[*_ \t:#\-]*\n?[*_ \t]*(\d{2}-?\d{7}|\d{3}-?\d{2}-?\d{4})(?![\d\-])"), 1),
+    ("bank account or routing number", re.compile(r"(?i)\b(?:account|acct|a/c|iban)\.?\s*(?:number|num|no|nbr|#)[^\d«»\n]{0,40}\n?[ \t\r\n*_:#]*" + _DAY + r"(\d(?:[ \-]{0,3}\d){6,18})(?![\w])"), 1),
+    ("bank account or routing number", re.compile(r"(?i)\brouting\b[^\d«»]{0,60}?(?<![\d\-])(\d{9})(?![\d\-])"), 1),
+    ("bank account or routing number", re.compile(r"(?i)\baccount\b[^\d«»\n]{0,40}#\s*" + _DAY + r"(\d(?:[ \-]?\d){7,16})(?![\w])"), 1),
+    ("PIN or door code", re.compile(r"(?i)\bclaim id\b[^\d«»]{0,40}?\bpin\b[^\d«»]{0,20}(\d{6,14})\b"), 1),
+    ("password", re.compile(r"(?i)\b(?:password|passwd|passphrase|pass)[*_]*[ \t]+(?!(?:reset|expires?|must|should|will|was|is)\b)((?=[^\s]*[A-Za-z])(?=[^\s]*\d)(?!https?:)[A-Za-z0-9!@#$%^&?+]{6,24})(?![\w=:@./\-])"), 1),
+    ("password", re.compile(r"(?i)\b(?:password|passwd|passphrase)[*_]*[ \t]*:[*_ \t\r]*\n" + _LINE + r"((?!https?:|\[|<|«)[^\s«»<>\[\]]{5,40})" + _LINE + r"(?=\n|$)"), 1),
+    ("card number", re.compile(r"(?i)\b(?:visa|mastercard|amex|american express|card)[ \t]*(?:number|no\.?|#)[^\d«»\n]{0,30}\n?[ \t]*(\d(?:[ \-]?\d){11,18})(?![\w])"), 1),
+    ("PIN or door code", re.compile(r"(?i)(?:\bcvv2?|\bcvc2|\bcard cvc)\b[^\d«»\n]{0,20}(\d{3,4})\b"), 1),
+    ("one-time code", re.compile(r"(?i)\baccess code\b[^\d«»\n]{0,20}?(\d{4,12}|\d{3}(?:[ \-]\d{3}){1,3})(?![\w/\-])"), 1),
+    ("gift card code", re.compile(r"(?i)\byour code\b[^\w«»]{0,20}((?=[A-Z0-9\-]*\d)(?=[A-Z0-9\-]*[A-Z])[A-Z0-9][A-Z0-9\-]{11,24})\b"), 1),
+    ("one-time code", re.compile(r"(?im)^[^\w\n«]{0,4}(\d{4,8}|\d{3}[ \-]\d{3})\b(?=[^\d\n«»]{0,40}\b(?:log-?in|sign-?in|verification|security|access|recovery|one[- ]?time)\s+(?:code|passcode|pin)\b)"), 1),
+    ("PIN or door code", re.compile(r"(?i)\bthe code has been entered\b[^\d«»]{0,20}(\d{4,8})\b"), 1),
 ]
 # Identifiers a caller has to hand back unchanged. A link is not here: one that carries a
 # secret is dropped where the record is built (engine/connectors.py).
@@ -127,8 +160,157 @@ IDS = {"id", "ref", "record_id", "belief_id", "proposal_id", "entity_id", "next"
 _CARD = re.compile(r"(?<![\d.\-/=_A-Za-z])(?:\d[ \-]?){12,18}\d(?![\d\-/_A-Za-z])")
 
 
+# ---- what stays readable: a number that a person looks up or that a form asks for, and that opens nothing by itself.
+# Member, patient, customer, claim, loyalty, order and booking numbers, also where a form only says "account number".
+# Passwords, keys, sign-in and door codes, card, bank and government numbers stay hidden, and so does an account
+# number when nothing says whose it is.
+_BANK = re.compile(
+    r"(?i)\b(?:bank(?:ing|ers?)?|checking|savings|routing|r/?t ?(?:no|number|#)|iban|swift|bic|wire|ach|direct (?:deposit|debit)|deposit slip|brokerage|securities"
+    r"|401 ?\(?k\)?|ira|hsa|custodian|escrow|mortgage|loan|lender|credit card|debit card|card ?member|minimum payment|payroll|earnings statement|net pay|intermediary"
+    r"|(?-i:CDs?)\s+(?:accounts?|rates?|terms?|maturity|ladder)|certificates? of deposit|apy|deposits?|withdrawals?|interest (?:rate|earned|paid)|total balances?|money market|statement of account|beneficiary|credit union|dividends?|1099|w-?2|1098|payer|recipient's|taxpayer|konto|girokonto|compte|cuenta|conto"
+    r"|jp ?morgan|chase|wells fargo|citi(?:bank)?|bofa|capital one|pnc|truist|ally|sofi|chime|marcus|discover|synchrony|everbank|goldman|morgan stanley|merrill|schwab|fidelity|vanguard"
+    r"|e\*?trade|robinhood|ameritrade|wealthfront|betterment|coinbase|kraken|binance|hsbc|barclays|lloyds|natwest|santander|monzo|revolut|wise|n26|ing"
+    r"|venmo|zelle|paypal|cash ?app|amex|american express|mastercard|visa)\b")
+# right after the number: it is a bank's, whatever its label calls it
+_ROW = re.compile(r"(?i)\b(?:bank(?: name)?\s*[:#]|routing|iban|swift|bic|aba|beneficiary|checking|savings)")
+_PAYCARD = re.compile(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit card|debit card|card ?(?:holder|member)s?)\b")
+_OTHER = re.compile(
+    r"(?i)\b(?:member(?:ship)?(?! (?:fdic|sipc|nyse|finra))|loyalty|rewards?|miles|mileage|frequent fl[iy]er|insurance(?! corp)|insurer|policy(?:holder| no| num)|subscriber|health ?plan"
+    r"|patient|mrn?|medical|clinic|hospital|laborator(?:y|ies)|specimen|physician|dob|date of birth|electric|gas company|utilit(?:y|ies)|kwh|con ?ed(?:ison)?|pg ?& ?(?:amp; ?)?e|pge|pse ?& ?g|comed|fpl|eversource|entergy|xcel energy|duke energy|dominion energy|national grid|british gas|edf|water|sewer|internet|wireless|broadband|at&t|verizon|t-?mobile|vodafone|comcast|xfinity|spectrum|hoa|homeowners"
+    r"|condominium|condo|strata|(?:apartment|unit|home|property) owners|parcel|assessor|customer(?! (?:service|care|support|agreement))|client id|aws|amazon web services|order|invoice|shipment|tracking|ups|fedex|usps|dhl"
+    r"|airlines?|hotel|flight|booking|reservation|subscription|library|museum|gym|studio|points|bonvoy|skymiles|aadvantage|mileage ?plus|trueblue|avios)\b")
+_LABEL = (
+    r"(?:member(?:ship)?|loyalty|rewards?|bonvoy|honors|skymiles|aadvantage|mileage ?plus|rapid ?rewards|trueblue|avios|frequent[ -]?fl[iy]er|miles|mileage|subscriber|policy|insurance|insured"
+    r"|health plan|group|rx ?(?:bin|grp|group|pcn)|customer|client|patient|medical record|mrn?|specimen|order|booking|reservation|itinerary|confirmation|ticket|record locator|reference|case|claim"
+    r"|invoice|tracking|shipment|aws|hoa|parcel|permit|provider|npi|library)")
+_NEAR = re.compile(r"(?i)\b" + _LABEL + r"\b[^\d\n«»]{0,28}?(?:\n[^\d\n«»]{0,12})?$")
+_TIGHT = re.compile(r"(?i)\b(?:" + _LABEL + r"|club|id|control|barcode|meeting|imei|serial)(?:['’]s)?"
+                    r"(?:[ \-/_*]{0,3}\b(?:card|account|program|plan|club|id|number|num|no|nr|code|control|is))*[^\w\n«»]{0,6}(?:\n[^\w\n«»]{0,12})?$")
+_NEVER = re.compile(r"(?i)\b(?:ssn|social security|passport|tax|ein|itin|driver|password|passcode|pin|otp|verif\w*|cvv2?|bank|routing|checking|savings|iban|beneficiary|visa|mastercard|amex|credit|debit|gift)\b")
+_LOGIN = re.compile(r"(?i)\b(?:sign(?:ing)?[ -]?(?:in|up)|log(?:ging)?[ -]?(?:in|on)|login|verif\w*|otp|one[- ]?time|authenticat\w*|2fa|expires?|security|password|don.t share|never share|access code)\b"
+                    r"|(?i:e-?mail|gmail|outlook|icloud) account")
+_DOOR = re.compile(r"(?i)\b(?:doors?|gate|garage|lock\w*|entry|enter|entrance|building|lobby|buzz\w*|dial|press|code|pin|passcode|password|call ?box|key ?pad|elevator|combination|combo|meeting|conference|join|tap|zoom|alarm|safe)\b")
+_TRAVEL = re.compile(r"(?i)\b(?:booking|reservation|reserved?|flight|airlines?|hotel|check[ -]?in|itinerary|order|ticket|stay|guests?|rental|restaurant|table|appointment|tour|delivery|pick ?up)\b")
+_PLAINCODE = re.compile(
+    r"(?i)\b(?:naics|sic|cpt|icd(?:-?10)?|hcpcs|hs|product|order|item|model|mail|search|subject|study|safety|building|residential|electrical|mechanical|plumbing|energy|fire|standards|administrative"
+    r"|historical|reference|color|colour|project|cost|job|department|dept|billing|procedure|diagnosis|booking|reservation|tariff|vehicle|penal|civil|tax)\s+codes?\b[^\w«]{0,6}$")
+_TRADE = re.compile(r"(?i)\b(?:contractors?|builders?|plumb\w+|electricians?|brokers?|realtors?|real estate|construction|improvement|roofing|estimator|inspect\w*|bankers?|nurs\w+|physicians?|pharmac\w+|notary|nmls)\b"
+                    r"|\b(?:insurance|life|agents?|agency|medical|dental|professional|business|liquor|software|sales\w*)\s+licen[sc]e\b")
+_DRIVER = re.compile(r"(?i)\b(?:driver'?s?|driving|dl|dmv|state id|identification|class|sex|height)\b")
+
+
+def _readable(kind, rx, text, a, b, about=""):
+    """Whether text[a:b], which a rule for `kind` matched, may stay. `about` is the record's title."""
+    if kind in ("private key", "API key or token", "password", "link token"):
+        return False
+    near, before = text[max(0, a - 70):a], text[max(0, a - 300):a]
+    here = before + " # " + text[b:b + 120]
+    label = bool(_NEAR.search(near)) and not _NEVER.search(near[-45:])
+    if kind == "bank account or routing number":
+        if (re.search(r"(?i)\b(?:routing|aba|iban|transit)\b[^\d]{0,25}$", near) or re.match(r"[A-Z]{2}\d\d", text[a:b])
+                or re.match(r"[^\w]{0,3}(?i:routing)", text[b:b + 14])):
+            return False
+        if re.search(r"\+[\d \-]{0,4}$", near):                         # a phone number
+            return True
+        banks = _BANK.search(about) or _BANK.search(near) or _ROW.search(text[b:b + 120])
+        if label and not banks:
+            return True
+        # "through June 30": the period of a statement
+        if re.search(r"(?i)\bthrough\b[^\n]{0,24}\n?[^\d\n]{0,30}$|\bthrough\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", near):
+            return False
+        if about and _OTHER.search(about) and not banks:
+            return True
+        return not _BANK.search(here) and not _BANK.search(about) and bool(_OTHER.search(here))
+    if kind == "card number":
+        around = text[max(0, a - 90):a] + " # " + text[b:b + 60]
+        # "cc# to order it for your cell. 4111 ... 09/28 123": a card's date after it, or "cc" before it
+        if _PAYCARD.search(about) or re.search(r"(?i)\bcc ?(?:#|no\b|num)", around) or re.match(r"\W{0,4}(?:0?[1-9]|1[0-2]) ?[/\-] ?\d{2}(?:\d\d)?(?!\d)", text[b:b + 14]):
+            return False
+        if re.search(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit|debit|cvv2?|cvc|exp(?:iry|ires|iration)?\.?|card ?(?:holder|member)s?|billing)\b", around):
+            return False
+        # the label has to stand right before it: "the customer paid with 4111 ..." is about a card
+        return (not _NEVER.search(near[-45:]) and bool(_TIGHT.search(near))) or bool(
+            re.search(r"(?i)\b(?:tel|telefon|telefax|fax|phone|cell|mobile)(?: (?:number|no))?[.:#]{0,2} ?\+?$", near))
+    if kind == "government ID number":
+        # a post office box, unless the number is written as a Social Security number is
+        if re.search(r"(?i)\bp\.? ?o\.? ?box[^\w]{0,4}$", near):
+            return not re.fullmatch(r"\d{3}[ .\-]\d{2}[ .\-]\d{4}", text[a:b])
+        # a contractor's or a broker's licence is on their website. One that nothing describes may be a driver's.
+        lic = re.search(r"(?i)\blicen[sc]e\b[^\d\n]{0,24}$", near)
+        return bool(lic) and bool(_TRADE.search(near)) and not _DRIVER.search(here) and not re.fullmatch(r"[A-Z]\d{7,8}", text[a:b])
+    if kind == "gift card code":
+        return bool(re.search(r"(?i)\bclaim\s*(?:number|no\.?|#)[^\w]{0,6}(?:is\s*)?$", near)) and not re.search(r"(?i)\b(?:gift|redeem|redemption|prize|voucher)\b", here)
+    if kind == "one-time code":
+        if _LOGIN.search(re.sub(r"(?i)check[ -]?in", "", here[-420:])):
+            return False
+        return bool(_PLAINCODE.search(near)) or (bool(re.search(r"(?i)\b(?:confirmation|booking|reservation|order)\b[^\d\n]{0,20}$", near)) and bool(_TRAVEL.search(here + " " + about)))
+    if kind == "PIN or door code":
+        if rx is _DIALLED:                      # any number before a "#" or a "*": only a code where the words say so
+            line = text[text.rfind("\n", 0, a) + 1:a] + (text[b:] + "\n").split("\n", 1)[0]
+            said = re.sub(r"«[^»]*»?|^[^«]{0,40}»", " ", text[max(0, a - 80):a])
+            return bool(re.search(r"[A-Za-z]{2}", line)) and not _DOOR.search(said + " # " + text[b:b + 50])
+        return bool(re.fullmatch(r"(?:19|20)\d\d", text[a:b])) and bool(re.search(r"(?i)\b(?:building|fire|safety|residential|state)\s+code\b[^\w]{0,6}$", near))
+    return False
+
+
+# ---- a secret that a record names once with its label can stand there again without one: in the title, in a second line, in a link
+_AGAIN = ("card number", "password", "one-time code", "PIN or door code", "government ID number", "bank account or routing number", "gift card code", "API key or token")
+
+
+def _sure(kind, text, a, b, about=""):
+    """Whether the words around the hidden text[a:b] say what it is. It is then hidden everywhere in its record, also
+    where another line calls it a customer number."""
+    if kind == "bank account or routing number":
+        return bool(_BANK.search(text[max(0, a - 70):a]) or _BANK.search(about) or _ROW.search(text[b:b + 120]))
+    here = text[max(0, a - 300):a] + " # " + text[b:b + 120]
+    return bool(_LOGIN.search(here)) if kind == "one-time code" else True
+
+
+# what a number is called where it stays readable although a bank's number in the same record looks the same
+_OWNER = re.compile(r"(?i)\b(?:member(?:ship)?|patient|medical record|mrn?|claim|loyalty|rewards?|miles|mileage|frequent[ -]?fl[iy]er|bonvoy|skymiles|aadvantage"
+                    r"|customer|client|subscriber|policy|booking|reservation|order)(?:['’]s)?"
+                    r"(?:[ \-/_*]{0,3}\b(?:card|id|number|num|no|nr|code|is))*[^\w\n«»]{0,6}(?:\n[^\w\n«»]{0,12})?$")
+_NUMBERS = ("card number", "government ID number", "bank account or routing number")
+_GAP = r"[\s.\-\u2010-\u2015_*]{0,3}"
+
+
+def again(text, seen):
+    """`text` with what mask() hid in the same record hidden everywhere else in it, a long number also where it is
+    written with other spaces or dashes. `seen` is what mask() filled:
+    {"hid": {value: kind}, "ok": the values it left readable, "sure": those hidden whatever else the record calls them}."""
+    def bare(v):
+        return re.sub(r"[\W_]", "", v).lower()
+    ok, sure, squeezed = {bare(v) for v in seen["ok"]}, {bare(v) for v in seen.get("sure", ())}, bare(text)
+    for v, kind in seen["hid"].items():
+        plain = bare(v)
+        if (kind not in _AGAIN or (plain in ok and plain not in sure) or len(plain) < 4 or not re.search(r"\d", v) or plain not in squeezed
+                or re.fullmatch(r"(?:19|20)\d\d(?:[01]\d[0-3]\d)?", plain)                                     # a year, a day
+                or (kind in ("PIN or door code", "one-time code") and len(plain) in (10, 11) and plain.isdigit())):   # a phone number
+            continue
+        long = len(plain) >= 9 and plain.isdigit()
+        left, right = (r"(?<!\d)", r"(?!\d)") if long else (r"(?<!\w)", r"(?!\w)")
+        if len(plain) < 6:                              # not a price, a time, a date or a part of a longer number
+            left, right = r"(?<![\w$€£.,:/\-])(?<!\d )", r"(?![\w%]|[ .,:/\-]\d)"
+        what = left + ("(?:%s|%s)" % (re.escape(v), _GAP.join(plain)) if kind in _NUMBERS and len(plain) >= 8 else re.escape(v)) + right
+        if long and kind == "government ID number":     # a scan often glues words, or a form's other digits, to one
+            what = "%s|%s|%s" % (re.escape(v), plain, what)
+
+        def hide(m, kind=kind, v=v):
+            run = re.search(r"\d*\Z", m.string[max(0, m.start() - 20):m.start()])[0] + m[0] + re.match(r"\d*", m.string[m.end():m.end() + 20])[0]
+            if m[0] != v and run.isdigit() and len(m[0]) < len(run) <= 11:
+                return m[0]                             # the first digits of a phone number
+            if re.fullmatch(r"(?:[0-2]?\d|3[01])([ .\-])(?:[0-2]?\d|3[01])\1(?:19|20)\d\d", m[0]) or (kind.startswith("bank") and _OWNER.search(m.string[max(0, m.start() - 70):m.start()])):
+                return m[0]                             # a day, a member's number
+            return "«hidden: %s»" % kind
+        text = re.sub(what, hide, text, flags=re.I)
+    return text
+
+
 # Changes with the rules: text hidden by older rules can be told from text hidden by these.
-VERSION = hashlib.sha256("\n".join(r.pattern for _k, r, _g in RULES).encode()).hexdigest()[:12]
+READABLE = 3                        # raise it when _readable() or again() changes what they decide
+VERSION = hashlib.sha256("\n".join([r.pattern for _k, r, _g in RULES]
+                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _NEAR, _TIGHT, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER, _OWNER)]
+                                   + [str(READABLE)]).encode()).hexdigest()[:12]
 
 
 def _luhn(d):
@@ -156,10 +338,12 @@ def _is_iban(s):
     return int("".join(str(int(c, 36)) for c in s[4:] + s[:4])) % 97 == 1
 
 
-def mask(text, hits=None):
-    """The text with every secret replaced. `hits` (a dict) collects counts by kind."""
+def mask(text, hits=None, about="", seen=None):
+    """The text with every secret replaced. `about` is the title of the record it is from.
+    `hits` (a dict) collects counts by kind, `seen` what was hidden and what was left, for again()."""
     if not text or len(text) < 4:                # the shortest code there is a rule for: "123#"
         return text
+    seen = {"hid": {}, "ok": set(), "sure": set()} if seen is None else seen
 
     def note(kind):
         if hits is not None:
@@ -174,19 +358,55 @@ def mask(text, hits=None):
                 if "«" in v or (kind.startswith("bank") and group == 0 and not _is_iban(v)):
                     return m.group(0)
                 a, b = m.span(group)
+                if text.rfind("«hidden: ", max(0, m.start() - 45), m.start()) > text.rfind("»", 0, m.start()):   # the word "code" in our own mark is no label
+                    return m.group(0)
+                if _readable(kind, m.re, m.string, a, b, about):
+                    seen["ok"].add(v)
+                    return m.group(0)
+                if seen["hid"].get(v) not in ("card number", "government ID number"):      # called an account further on, it stays one
+                    seen["hid"][v] = kind
+                if _sure(kind, m.string, a, b, about):
+                    seen.setdefault("sure", set()).add(v)
                 return m.group(0)[:a - m.start()] + note(kind) + m.group(0)[b - m.start():]
             text = rx.sub(sub, text)
         if text == before:
             break
-    return _CARD.sub(lambda m: note("card number") if _is_card(m.group(0)) else m.group(0), text)
+
+    def card(m):
+        v = m.group(0)
+        if not _is_card(v) or _readable("card number", m.re, m.string, *m.span(), about):
+            return v
+        seen["hid"][v] = "card number"
+        seen.setdefault("sure", set()).add(v)
+        return note("card number")
+    text = _CARD.sub(card, text)
+    return again(text, seen) if seen["hid"] else text
 
 
-def mask_all(o, hits=None):
-    """Mask every string inside a result."""
+def _record(o):
+    return any(k in o for k in ("id", "title", "text"))
+
+
+def _sweep(o, seen):
+    """again() for every string that belongs to one record"""
     if isinstance(o, str):
-        return mask(o, hits)
+        return again(o, seen)
     if isinstance(o, dict):
-        return {k: v if k in IDS and not isinstance(v, (dict, list, tuple)) else mask_all(v, hits) for k, v in o.items()}
+        return {k: v if (k in IDS and not isinstance(v, (dict, list, tuple))) or (isinstance(v, dict) and _record(v)) else _sweep(v, seen) for k, v in o.items()}
     if isinstance(o, (list, tuple)):
-        return [mask_all(v, hits) for v in o]
+        return [v if isinstance(v, dict) and _record(v) else _sweep(v, seen) for v in o]
+    return o
+
+
+def mask_all(o, hits=None, about="", seen=None):
+    """Mask every string inside a result. What one field of a record hides is hidden in its other fields too."""
+    if isinstance(o, str):
+        return mask(o, hits, about, seen)
+    if isinstance(o, dict):
+        about, top = str(o.get("title") or about), seen is None or _record(o)
+        seen = {"hid": {}, "ok": set(), "sure": set()} if top else seen
+        out = {k: v if k in IDS and not isinstance(v, (dict, list, tuple)) else mask_all(v, hits, about, seen) for k, v in o.items()}
+        return _sweep(out, seen) if top and seen["hid"] else out
+    if isinstance(o, (list, tuple)):
+        return [mask_all(v, hits, about, seen) for v in o]
     return o
