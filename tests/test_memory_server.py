@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import fixtures_connector as demo
 from _tmp_support import temp_home
 
-from chronicle_server import cli, clients
+from chronicle_server import cli, clients, recall
 from chronicle_server.http_transport import handler_for, host_name
 from chronicle_server.memory import Memory
 from chronicle_server.protocol import LEGACY, MODERN, VERSION_KEY, Protocol
@@ -528,6 +528,57 @@ class TestSearch(Base):
         self.assertEqual(vectors(c, m.index, e)["embedded"], 0)
 
 
+class TestTheLatest(Base):
+    """A question about the latest of something, asked of a table with dates."""
+    def setUp(self):
+        super().setUp()
+        c = sqlite3.connect(self.letters)
+        c.execute("CREATE TABLE buys(id INTEGER PRIMARY KEY, shop TEXT, item TEXT, day TEXT)")
+        c.executemany("INSERT INTO buys VALUES(?,?,?,?)", [
+            (i, "Fakeville Shop %d" % i, "honey" if i % 6 else "tea", "20%02d-0%d-11" % (10 + i % 15, 1 + i % 9)) for i in range(1, 91)])
+        c.executemany("INSERT INTO buys VALUES(?,?,?,?)", [(200, "Fakeville Market", "oolong tea", "2026-05-02"), (201, "Corner Store", "a radiator", "2026-06-09"),
+                                                           (203, "Fakeville Market", "tea, ordered for later", "2999-01-01"),
+                                                           (202, "Fakeville Market", "green tea", "2026-04-30")])
+        c.commit()
+        c.close()
+        self.config["sources"].append({"name": "buys", "path": "letters.db", "table": "buys", "id_column": "id", "title_column": "shop",
+                                       "columns": ["item"], "date_column": "day"})
+        self.write(self.config)
+
+    def test_which_questions_ask_for_it(self):
+        for q in ("What did I buy most recently?", "latest tea order", "my last order", "When did I last buy tea", "What was the last thing I bought",
+                  "Pat\u2019s newest letter", "when was the last time I had tea"):
+            self.assertTrue(recall.LATEST.search(q), q)
+        for q in ("What is my last name", "his last name", "What did I buy last week", "tea in the last three months", "the last 5 years", "Did it rain last night",
+                  "What did I do last Friday", "the last resort", "how long does tea last", "at last", "which tea do I like", "what was her last name", "Did Pat move last year"):
+            self.assertFalse(recall.LATEST.search(q), q)
+
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_the_newest_good_match_comes_first(self):
+        m = self.memory(meaning=True)
+        r = self.run_as(m, "desk", "memory_search", query="Which tea did I buy most recently?", source="buys", limit=8)["memories"]
+        days = [x["when"] for x in r]
+        self.assertEqual(days[:2], ["2026-05-02", "2026-04-30"])                            # not the radiator, though it is newer
+        past = [d for d in days if d < "2999"]
+        self.assertEqual(past, sorted(past, reverse=True))
+        self.assertTrue(all(x["when"] for x in r))
+        r = self.run_as(m, "desk", "memory_search", query="What did I buy most recently?", source="buys", limit=3)["memories"]
+        self.assertEqual(r[0]["when"], "2026-06-09")
+
+    def test_by_words_alone(self):
+        m = self.memory()
+        r = self.run_as(m, "desk", "memory_search", query="latest tea", source="buys")["memories"]
+        self.assertEqual([x["when"] for x in r][:2], ["2026-05-02", "2026-04-30"])
+
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_any_other_question_is_ranked_as_before(self):
+        m = self.memory(meaning=True)
+        asked = ("tea at Fakeville Shop 7", "crockery", "warm honey", "What is my last name")
+        with_dates = [self.run_as(m, "desk", "memory_search", query=q) for q in asked]
+        m.recall.dated = set()
+        self.assertEqual(with_dates, [self.run_as(m, "desk", "memory_search", query=q) for q in asked])
+
+
 class TestRefresh(Base):
     def edit(self, sql, *args):
         with sqlite3.connect(self.letters) as c:
@@ -673,9 +724,20 @@ class TestSettings(Base):
                            ({"recall": {"skip": "("}}, "valid pattern"), ({"refresh_minutes": -1}, "refresh_minutes"),
                            ({"sources": [{**table, "tabel": 1}]}, "tabel"), ({"sources": [{"name": "x"}]}, "needs path"),
                            ({"sources": [table, table]}, "same name"), ({"sources": [{**table, "name": "memory"}]}, "cannot be used"),
-                           ({"sources": [{**table, "text": {"path": "x"}}]}, "text needs"), ({"listen": {"prot": 1}}, "prot")):
+                           ({"sources": [{**table, "text": {"path": "x"}}]}, "text needs"), ({"listen": {"prot": 1}}, "prot"),
+                           ({"companies": {"banks": []}}, "banks"), ({"companies": {"bank": "Example Savers"}}, "companies.bank"),
+                           ({"companies": {"customer": ["Example Water", "a."]}}, "companies.customer")):
             with self.assertRaisesRegex(SettingsError, words, msg=str(bad)):
                 Settings(self.home, bad)
+
+    def test_local_companies_reach_the_masking(self):
+        from engine import mask
+        self.addCleanup(mask.use_companies)
+        self.write({**self.config, "companies": {"customer": ["Fakeville Works"]}})
+        self.assertIn("«hidden", mask.mask("Fakeville Works, account 1234-56789-012"))
+        m = self.memory()
+        self.run_as(m, "desk", "memory_list")
+        self.assertNotIn("«hidden", mask.mask("Fakeville Works, account 1234-56789-012"))
 
     def test_hermes_side_jobs_are_off(self):
         e = Settings(self.home, {}).engine_config()

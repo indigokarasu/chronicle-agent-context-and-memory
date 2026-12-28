@@ -3,6 +3,36 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.17.0
+
+You can now give Chronicle a private number of your own, such as a bank account number, and it hides that number everywhere. Until now a number showed when nothing near it said what it was. This is in the memory server. A Hermes install with nothing connected works as before.
+
+**Added**
+
+- **Hide a number of your own.** `python3 -m chronicle_server hide add` asks for the number. From then on it is hidden from every client, your own agents included, also when it is written another way or when a scan ran it together with other digits. So don't list a number you want an agent to look up. Chronicle keeps a fingerprint of the number in `hidden.json`, and the key to it in `hidden.key`. Keep the two apart, because with both someone could work the number out. `docs/server.md` shows how to put the key in another folder.
+- **Name your local companies.** Chronicle shows the account number that a water company gave you and hides the one from a bank, but it doesn't know every company. With the new `companies` setting you tell it which of yours is which. `docs/server.md` shows how.
+- **For connector authors: hide secrets across the pieces of a file.** If your connector hands over one file in pieces, `mask_parts` lets a label in one piece count for all of them, and hides both halves of a number that was cut in two.
+
+**Changed**
+
+- **Unusual dashes and invisible signs no longer get a private number through.** Some PDFs and web pages write numbers with soft hyphens, long dashes, wide digits or signs that nobody sees. Chronicle now recognizes these too. The text around the number stays as it was.
+- **The short number that a text message came from is readable.** Until now it was often hidden as if it were the code in the message. The code itself stays hidden.
+- **More public license numbers are readable**, such as those that contractors and real estate agents put under their mails. A license number stays hidden when it may be a driver's license.
+- **The account number of your home at its owners' association is readable**, when the text names the property or the unit.
+- **The account number on a scanned check stays hidden**, also in a file about your home. In 5.16.0 the word "condo" in the file's name was enough to show it.
+- **The long line of digits on a payment slip is hidden** when it has 30 digits or more in a row, because it holds the whole account or card number. Until now that line showed, even when the number itself was hidden everywhere else in the bill.
+- **A loan number is hidden when a label such as "Loan number" stands right before it**, because it is an account number at a lender. In other places it can still show, such as in a column of a form, or as the 18-digit "MIN" on mortgage papers. Put such a number on your list to hide it everywhere. The number of a loan application or of a loan officer stays readable.
+- **More tax IDs are hidden on tax forms.** That goes for the number of a payer, an employer or a recipient, under the usual names that forms give it. Until now many of them showed. A Social Security number is also hidden when a scan misread one or two of its digits. So is an IBAN, a bank account number used in Europe, after the word IBAN.
+- **Your account number at the property tax office is readable**, like other customer numbers.
+- **The phone number of an online meeting stays readable** when its PIN comes right after it. The PIN is now hidden as a whole.
+- **Ask for the latest and you get the newest first.** For a question like "What did I buy most recently?", the good matches from a connected table with dates now come newest first. Other questions are ranked as before.
+
+A private number can still show when nothing near it says what it is and it isn't on your list.
+
+**When you update**
+
+The next refresh reads all connected records again, once. The same happens after you change the list or the companies. You can search while it runs.
+
 ## 5.16.0
 
 Agents can now look up a member, patient or loyalty number for you, and you can make long files searchable to the end. These changes are in the memory server and the data you connect to it. A Hermes install with nothing connected works as before.

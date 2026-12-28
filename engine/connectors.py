@@ -54,8 +54,8 @@ from pathlib import Path
 from .access import DEFAULT_ACL, validate_subject_grounding
 from .config import INFERENCE_TRUST
 from .federation import CapabilityProvider
-from .mask import VERSION as MASK_VERSION
 from .mask import again, mask, mask_all
+from .mask import version as mask_version
 from .substance import refusal
 
 logger = logging.getLogger("chronicle.connectors")
@@ -119,7 +119,9 @@ def clean_record(raw, source: str, types=()) -> dict:
             continue
         if not isinstance(v, str):
             raise ValueError("record %r: %s must be text" % (rid, k))
-        out[k] = mask(v[:size], about=str(raw.get("title") or ""), seen=seen)
+        if len(v) > size:                                   # not half a number at the end
+            v = re.sub(r"\d[\d\W_]{0,60}\Z", "", v[:size])
+        out[k] = mask(v, about=str(raw.get("title") or ""), seen=seen)
     link = raw.get("link")
     found = {"hid": {}, "ok": set(), "sure": set()}
     if isinstance(link, str) and mask(link, seen=found) != link:        # a number that only the link calls an account
@@ -270,7 +272,7 @@ class Hosted:
             rows = []
             for x in r["records"]:
                 rid = str(x.get("id")) if isinstance(x, dict) else ""
-                prints[rid] = hashlib.sha256(json.dumps([MASK_VERSION, x], sort_keys=True, default=str).encode(
+                prints[rid] = hashlib.sha256(json.dumps([mask_version(), x], sort_keys=True, default=str).encode(
                     "utf-8", "replace")).hexdigest()[:32]
                 if known.get(rid) == prints[rid]:
                     same.append(rid)

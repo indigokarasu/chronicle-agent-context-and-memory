@@ -140,11 +140,12 @@ class TableConnector:
         if not words or (type and type != self.s["type"]):
             return []
         hay = " || ' ' || ".join("coalesce(CAST(%s AS TEXT), '')" % quote(k) for k in cols)
+        newest = ", %s DESC" % quote(self.s["date_column"]) if self.s["date_column"] else ""
         score = " + ".join(["(instr(lower(%s), ?) > 0)" % hay] * len(words))
         c = readonly(self.s["path"])
         try:
             rows = self._select(c, "AND (%s) > 0" % score, (*words, *words),
-                                "ORDER BY (%s) DESC LIMIT %d" % (score, int(limit)))
+                                "ORDER BY (%s) DESC%s LIMIT %d" % (score, newest, int(limit)))
             return self._records(rows, self._bulk(c))
         finally:
             c.close()

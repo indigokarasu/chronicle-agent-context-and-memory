@@ -214,6 +214,46 @@ Passwords, codes, card numbers and the like are hidden in everything the server 
 for every client ([Security](security.md)). Member, patient, customer, claim, loyalty, order
 and booking numbers are not, so that an agent can look one up or fill in a form.
 
+### Hide a number of your own
+
+Chronicle recognizes an account number by the words around it, so one that stands alone in a file
+can still show. You can name such a number, and Chronicle then hides it everywhere:
+
+```bash
+python3 -m chronicle_server hide add --kind "bank account or routing number"
+```
+
+It asks for the number, so that it doesn't stay in your shell's history. The kind can also be
+`card number`, `government ID number` or `private number`, which it uses if you give none. The number needs
+at least 7 characters. One of 9 digits or more is also hidden inside a longer run of digits, as a scan can produce. A shorter
+one is hidden only where it stands by itself, because inside longer numbers it would turn up by chance. Don't add a number that you want an agent to look up for you, because it is
+hidden from every client. `hide list` counts what is on the list, and `hide remove` takes a number off again.
+
+It counts from the next request. The next refresh also reads your connected records again, once, to take the
+number out of the search index.
+
+The number itself is not kept. `hidden.json` holds its length and a keyed hash, and `hidden.key` holds
+the key. The list alone gives nothing away. Someone who has both files can find a nine-digit number
+by trying them all, in minutes. So keep the two apart. Before you add the first number, put
+`"hidden_key": "/path/to/hidden.key"` in `config.json`, with a path outside this folder. Or leave
+`hidden.key` out of every backup that is not encrypted.
+
+If one of the files is damaged or the key is missing, the server answers no requests until that is
+fixed. `python3 -m chronicle_server check` says what is wrong.
+
+### Name your local companies
+
+Chronicle keeps the account number of a customer readable, for example at a phone or water company, and hides the
+account number of a bank. It knows many companies by name, but not every local one. When it hides a customer number
+that you need, or shows the account number of a bank that it doesn't know, name the company in `config.json`:
+
+```json
+"companies": {"customer": ["Example Water"], "bank": ["Example Savers"]}
+```
+
+A name can also be the part of an email address after the @. When a bank and a customer name stand near the same number, the
+number is hidden. Restart the server afterwards. The next refresh reads your connected records again, once.
+
 ## Connect other data
 
 A source is a database or service you already have. The server reads it, indexes it for
@@ -241,6 +281,9 @@ Styx and Taste each have one ([Skills](skills.md)):
 For a table you can also set `created_column`, `link_column`, `type`, `text` (one long text
 column, or `{path, table, key_column, join_column, text_column}` when the text is in another
 database) and `exclude` (`[{"column": "folder", "contains": "private"}]` leaves rows out).
+
+With a `date_column`, a question such as "What did I buy most recently?" gets the good matches from this
+table newest first. Other questions are ranked by match.
 
 Both kinds take:
 

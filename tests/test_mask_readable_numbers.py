@@ -6,7 +6,7 @@ import time
 import unittest
 
 from engine.connectors import clean_record
-from engine.mask import mask, mask_all
+from engine.mask import _plain, mask, mask_all, use_companies, version
 from engine.passages import split_passages
 
 READABLE = [
@@ -25,6 +25,21 @@ READABLE = [
     "Booking confirmation code: 482913 for your hotel stay, check-in Friday",
     "Reservation code: 482913 at the restaurant",
     "Contractors License #1234567",
+    "Loan application number: 123456789",
+    "Loan consultant NMLSR ID 123456",
+    "Loan case number 1234567",
+    "Mortgage payment due 05/01/2026, loan number to follow",
+    "Join by phone: (GB) +44 20 7946 0123 or +1 202-555-0123",
+    "Fees and assessment - Unit 4\nProperty: 12 Example Street, Unit 4\nAccount number: 123456789012345\n________",
+    "Unit 4 owes its association dues. Account number: 1234-56789-012",
+    "Account number?\nBank: checking or savings\n+12025550101: both",
+    "Pat Example, 555 Example Ave. CA License #1234567",
+    "Example Homes\nDRE license # 01234567",
+    "License # 1234567, bonded and insured",
+    "CSLB License No. 1234567",
+    "Pat Example\nBroker Associate, Example Realty\n+1 202 555 0101\nwww.example.com\nLicense # 01234567",
+    "Example Plumbing\n202 555 0101 | info@example.com\nLicense #: 1234567",
+    "Pat Example, Example Insurance Services\n202 555 0101\nLicense #0X12345",
     "Life insurance license #0X12345",
     "Customer number 4123456789012349",
     "Library card no: 29999012345678",
@@ -53,6 +68,15 @@ HIDDEN = [
     "Tax ID: 12-3456789",
     "Driver License Number: D1234567",
     "License number: D1234567",
+    "Pat Example, CA license # D1234567",
+    "Name: Pat Example. License number: 123456789",
+    "Example Realty rental application. Applicant: Pat Example, born 1970. License number: 01234567",
+    "Meeting at the broker's office on Monday at nine, please come a few minutes early and bring this with you. Pat Example, license number 41234567",
+    "Quote from Example Insurance Agency for Pat, 2019 Example Sedan, license number 1234567",
+    "Example Realty, papers for the flat. Pat Example, please check these: license number 1234567",
+    "DMV form. CA license number 1234567, height, class C",
+    "482913: your security code",
+    "482913: your security code for account 4821. Don't share it",
     "License #D1234567\nPat Example",
     "Insurance card and driver's license number: D1234567",
     "Visa 4111 1111 1111 1111 exp 09/28",
@@ -73,6 +97,20 @@ HIDDEN = [
     "One Time Password\n\n482913\n\nThis code will expire in 5 minutes",
     "Gift card code: ABCD-123456-7890",
     "Account number: 123456789",
+    "Loan number: 0123456789",
+    "Loan Number\n0123456789",
+    "Loan # 123-4567",
+    "Loan no. : 123456789",
+    "Mortgage loan number 0123 4567 89",
+    "Mortgage account no: 1234567",
+    "Your loan ID# 123456789",
+    "Loan agreement number *123456",
+    "Loan reference number 123456789",
+    "Loan number and payment Pat Example 0123456789",
+    "Statement period: May 1 - May 31\nInception of the Example unit, 2019\nAccount number\n123-45678\nAccount value: 10.00",
+    "Pat Example, 12 Example Street, Unit 4. Account number: 123456789",
+    "Example Bank, National Association, Unit 4. Account number: 123456789",
+    "Posted date: May 1\nAccount number: 1234567\nPosted date: May 1\nCheck number: 1001",
     "Example Bank, member FDIC. Account number: 1234 5678 9012",
     "Wire to beneficiary account 123456789012",
     "Risk Free CD Account Number: 12345-67890. Order more checks online",
@@ -110,6 +148,25 @@ class TestReadableNumbers(unittest.TestCase):
         self.assertIn("«hidden", mask(text, about="Your savings statement"))
         self.assertIn(text, record("Your water utility statement", text))
         self.assertEqual(mask_all({"title": "Your water utility statement", "text": text})["text"], text)
+
+    def test_unusual_dashes_and_signs_nobody_sees(self):
+        rnd = random.Random(7)
+
+        def dress(t):
+            t = "".join(rnd.choice("\u2010\u2011\u2013\u2014\u2212\uff0d") if c == "-" else rnd.choice("\u00a0\u2007\u202f\u3000 ") if c == " " else
+                        chr(ord(c) + 0xFEE0) if c.isdigit() and rnd.random() < .3 else c for c in t)
+            return re.sub(r"(?<=\w)(?=\w)|(?<=\d)(?=\W)", lambda _m: rnd.choice(("", "", "\u00ad", "\u200b", "\u2060", "\ufeff")), t)
+        for t in READABLE + HIDDEN:
+            for _ in range(6):
+                odd = dress(t)
+                out, want = mask(odd), mask(t)
+                self.assertEqual(_plain(out), want, ascii(odd))
+                for piece in re.split(r"«hidden: [^»]*»", out):         # around a mark the text is as it was
+                    self.assertIn(piece, odd)
+                if want == t:
+                    self.assertEqual(out, odd)
+        r = clean_record({"id": "1", "type": "note", "title": "Scan 123\u00ad45\u00ad6789", "text": "Tax ID: 12\u20143456789\nSSN 123\u201145\u20116789 \u2013 caf\u00e9"}, "s")
+        self.assertEqual((r["title"], r["text"]), ("Scan «hidden: government ID number»", "Tax ID: «hidden: government ID number»\nSSN «hidden: government ID number» \u2013 caf\u00e9"))
 
     def test_masking_twice_changes_nothing_more(self):
         for s in READABLE + HIDDEN:
@@ -233,6 +290,92 @@ class TestTheWholeRecord(unittest.TestCase):
 
 
 class TestSpeed(unittest.TestCase):
+    def test_a_cheque_in_a_file_about_a_home(self):
+        text = "Pay to the order of Example Condo\nPosted date: May 1\nAccount number: 1234567\nCheck number: 1001\n\n1234567 again"
+        self.assertNotIn("1234567", mask(text, about="Example Condo papers"))
+        self.assertNotIn("7654321", mask(text + "\nword" * 100 + "\nPost3d date: May 1\nAccount number: 7654321", about="Example Condo papers"))
+        self.assertIn("1234567", mask("Your account number: 1234567", about="Example Condo papers"))
+
+    def test_the_long_line_on_a_payment_slip(self):
+        card, line = "4929 0000 0000 0006", "00031250492900000000000600999000000011112"
+        text = "Your account number %s\nStatement\n%s\nP.O. Box 555" % (card, line)
+        self.assertNotIn("492900", mask(text))
+        self.assertNotIn("492900", mask("Account ending in 0006\nRemit payment for\n%s\nP.O. Box 555" % line))
+        self.assertNotIn("904417263358", mask("Account number: 904417263358\nBank\n" + "word " * 200 + "\n0000000090441726335800000012\n"))
+        for t in ("USPS tracking number: 420941109400111899560000000000 for your payment", "Receipt\n0123456789012345678901234567890123\n05/01/26 10:00",
+                  "id 0123456789012345678901234567890123456789"):
+            self.assertEqual(mask(t), t)
+
+    def test_a_tax_id_is_hidden_on_a_page_about_taxes(self):
+        for title, t in ([("", t) for t in (
+                "PAYER'S federal identification number: 12-3456789", "PAYER\u2019S TIN\n12-3456789", "PAYER\u2018S FEIN 12-3456789 0042", "Payer's Federal ID No: 123456789", "Payer's federal ID# 12 3456789",
+                "PAYER\u2019S TIN RECIPIENT\u2019S TIN 1 Rents\n12-3456789 XXX-XX-4321 $ 900.00", "Employer identification number (EIN)\n12-3456789", "c Employer identification no.: 123456789",
+                "b Employer\u2019s FED ID number a Employee\u2019s SSA number\n12-3456789 123-45-6789", "RECIPIENT'S - Federal Identification No.\n12-3456789", "Recipient's/Lender's TIN\n12-3456789",
+                "federal_tax_id: 12-3456789", "IRS# 12-3456789", "FEIN 123456789", "Tax ld: 12-3456789 Total payments", "Our nonprofit, Fakeville Friends (12-3456789), thanks you",
+                "Form 1099-INT\nFakeville Bank\n1 Example Street\n12-3456789", "Federal income tax withheld 1,200.00\n12-3456789", "SSN, ITIN, FEIN, or state file no.\n12-3456789", "EIN 12\u20133456789")]
+                + [("2024 W-2 Fakeville.pdf", "Fakeville Inc 12-3456789 1,200.00")]):
+            with self.subTest(t):
+                self.assertNotRegex(mask(t, about=title), "3456789")
+        for t in ("Part no. 12-3456789 is in stock", "Order 12-3456789 has shipped. Sales tax: 4.10", "Policy number 12-3456789 for your home", "Call 12-3456789 in Fakeville", "Phone: 12-3456789, tax return service",
+                  "This mail is for the intended recipient. Ref 12-3456789", "Claim # 12-3456789, employer: Fakeville Inc", "File no. 12-3456789\nBuyer and borrower: Pat Testley", "Patient ID 12-3456789 form 1099"):
+            with self.subTest(t):
+                self.assertEqual(mask(t), t)
+
+    def test_a_social_security_number_that_a_scan_misread(self):
+        for t in ("SSN \u00a723-45-6789", "l23-45-6789", "Name and number\n12B-45-6789"):
+            self.assertNotIn("6789", mask(t))
+        for t in ("Due 12-31-2026 or S12-31-2026", "SKU ABC-12-3456", "BIG-SO-GOOD"):
+            self.assertEqual(mask(t), t)
+
+    def test_an_iban_with_a_wrong_digit(self):
+        for t in ("IBAN:\n\nDE00123456780123456789\n\nBIC: FAKEDEXX", "IBAN DE00 1234 5678 0123 4567 89", "Iban no. GB00 FAKE 1234 5678 9012 34", "IBAN:\n\n  dE00 1234 5678 0123 4567 89\n\n BIC", "IBAN: dE00 123A 5678 0123 4567 89"):
+            self.assertNotRegex(mask(t), "5678")
+        for t in ("Our IBAN is on the invoice of 12 May", "IBAN: ab12 send this over when you can", "IBAN\nof 2024 1234 and more"):
+            self.assertEqual(mask(t), t)
+
+    def test_the_account_at_the_property_tax_office(self):
+        for title, t in (("", "Property tax bill, account number 123456789, tax rate 1.1%"),
+                         ("Property tax of Fakeville, year 2024", "July 1, 2023 through June 30, 2024\n1 Example Street\naccount number\n123456789 tax rate 1.1%")):
+            self.assertEqual(mask(t, about=title), t)
+        for title, t in (("", "Mortgage statement, escrow for property taxes. Account number 123456789"), ("Property tax", "Paid from checking account number 123456789"),
+                         ("", "June 1 through June 30, 2024 property fees. Account number 123456789")):
+            self.assertNotIn("123456789", mask(t, about=title))
+
+    def test_a_number_to_dial_before_its_pin(self):
+        for phone in ("+44 20 7946 0123", "+1 202-555-0123", "+1 (202) 555-0123", "+49 30 12345 6789"):
+            for pin in (" PIN: 123 456 789#", " PIN: 4821#", ", PIN: 48213"):
+                out = mask("Or join by phone: " + phone + pin)
+                self.assertIn(phone, out)
+                self.assertNotRegex(out.replace(phone, ""), "482|456|789")
+        self.assertNotIn("4821", mask("Call +1 202 555 0123 4821 PIN"))
+
+    def test_companies_the_owner_named(self):
+        self.addCleanup(use_companies)
+        water, bank, plain = "[Fakeville Works] account 1234-56789-012", "Example Savers, order 5. Account number: 123456789", version()
+        self.assertIn("«hidden: ", mask(water))
+        self.assertNotIn("«hidden: ", mask(bank))
+        use_companies(customer=["Fakeville  Works"], bank=["Example Savers"])
+        self.assertEqual(mask(water), water)
+        self.assertEqual(mask("Account 1234-56789-012", about="Re: Fakeville\nWorks"), "Account 1234-56789-012")
+        for t in ("Fakeville Works card number 29999012345678", "Fakeville Works 123456789012 account\nin the mail with your loan"):
+            self.assertEqual(mask(t), t)
+        self.assertIn("«hidden: card", mask("Fakeville Works charged Visa card number 29999012345678"))
+        self.assertIn("«hidden: bank", mask(bank))
+        self.assertIn("«hidden: bank", mask("Fakeville Works. Bank account 1234-56789-012"))
+        self.assertNotEqual(version(), plain)
+        use_companies()
+        self.assertEqual(version(), plain)
+
+    def test_the_short_number_that_texted_a_code(self):
+        for text, about in (("72975: Your verification code is 482913", "72975"), ("729751: Your Acme code: 482913. Don't share it.", ""),
+                            ("72975: 482913 is your Acme security code", ""), ("72975: Your code is on its way\n72975: Your code is 4829", "72975")):
+            out = mask(text, about=about)
+            self.assertTrue(out.startswith("72975"), out)
+            self.assertNotRegex(out, "482913|is 4829")
+            self.assertEqual(out.count("72975"), text.count("72975"), out)
+        for text in ("482913: your security code for account 4821", "482913: Acme login code for card 4821", "482913 : your security code is 4829"):
+            self.assertNotIn("482913", mask(text))
+
     def test_a_long_text_does_not_stall(self):
         r = random.Random(7)
         words = ("account number code verify sign in login password expires member bank card # * | = - \n \n\n pin door gate your the is : 482913 "

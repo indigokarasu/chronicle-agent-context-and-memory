@@ -14,13 +14,14 @@ from engine import access
 from engine.connectors import ConnectorError, connector_tools, load, now
 from engine.core import ChronicleCore
 from engine.embeddings import VECTOR_TABLES, HashingEmbedder, is_usable_model_tag, split_model_tag
-from engine.mask import mask_all
+from engine.mask import mask_all, use_companies
 
 from . import __version__
+from . import known
 from .clients import Clients, hidden
 from .index import Index
 from .recall import Recall
-from .settings import Settings
+from .settings import Settings, SettingsError
 from .sync import refresh
 from .tables import TableConnector
 
@@ -193,6 +194,11 @@ class Memory:
     def run(self, client, name, args) -> dict:
         """One call: checked, limited, its secrets hidden, logged."""
         started, hits = time.time(), {}
+        try:
+            self._use_mine()
+        except SettingsError as e:                       # better no answer than one that shows them
+            log.error("%s", e)
+            return {"error": "the list of numbers to hide cannot be read; the command `check` says why"}
         pool = self.pool if client["access"] == "write" else self.ro_pool
         out = mask_all(pool.submit(self._run, client, name, args).result(timeout=110), hits)
         if self.settings.data["log"]["calls"]:
@@ -402,7 +408,13 @@ class Memory:
 
     # -- upkeep
 
+    def _use_mine(self) -> None:
+        """What the owner told the masking: numbers to hide, and local companies."""
+        use_companies(**self.settings.data["companies"])
+        known.use(self.settings.home, self.settings.hidden_key)
+
     def refresh(self, only=None, accept_shrink=False) -> dict:
+        self._use_mine()
         return refresh(self.settings, self.index, self.hub, self.core.embedder, only=only, accept_shrink=accept_shrink,
                        model_changed=self._model_changed)
 
