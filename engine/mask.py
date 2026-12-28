@@ -291,11 +291,14 @@ def again(text, seen):
         left, right = (r"(?<!\d)", r"(?!\d)") if long else (r"(?<!\w)", r"(?!\w)")
         if len(plain) < 6:                              # not a price, a time, a date or a part of a longer number
             left, right = r"(?<![\w$€£.,:/\-])(?<!\d )", r"(?![\w%]|[ .,:/\-]\d)"
-        what = left + (_GAP.join(plain) if kind in _NUMBERS and len(plain) >= 8 else re.escape(v)) + right
+        what = left + ("(?:%s|%s)" % (re.escape(v), _GAP.join(plain)) if kind in _NUMBERS and len(plain) >= 8 else re.escape(v)) + right
         if long and kind == "government ID number":     # a scan often glues words, or a form's other digits, to one
             what = "%s|%s|%s" % (re.escape(v), plain, what)
 
-        def hide(m, kind=kind):
+        def hide(m, kind=kind, v=v):
+            if m[0].isdigit() and m[0] != v and len(re.search(r"\d*\Z", m.string[max(0, m.start() - 20):m.start()])[0] + m[0]
+                                                      + re.match(r"\d*", m.string[m.end():m.end() + 20])[0]) in (10, 11):
+                return m[0]                             # the first digits of a phone number
             if re.fullmatch(r"\d{1,2}([ .\-])\d{1,2}\1\d{4}", m[0]) or (kind.startswith("bank") and _OWNER.search(m.string[max(0, m.start() - 70):m.start()])):
                 return m[0]                             # a day, a member's number
             return "«hidden: %s»" % kind

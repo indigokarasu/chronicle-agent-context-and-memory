@@ -164,6 +164,7 @@ class TestTheWholeRecord(unittest.TestCase):
                 self.assertEqual(mask(text), text)
 
     COPIES = [("Form", "SSN: 123-45-6789\nPage 2\n123456789 Testley"), ("123 45 6789", "SSN: 123-45-6789"),
+              ("Copy 1234    5678", "Bank account number: 1234    5678"),
               ("Wire form", "Bank account number: 123456789012\nBeneficiary 1234-5678-9012"),
               ("Transfer 123456789012", "Bank account number: 1234 5678 9012"),
               ("", "Routing number: 110000000. Later: 11 0000 000"), ("Receipt", "Visa 4111 1111 1111 1111, ref 4111111111111111x"),
@@ -191,6 +192,7 @@ class TestTheWholeRecord(unittest.TestCase):
                             ("Passport number: 987654321. Known Traveler Number: 112233445", "Known Traveler Number: 112233445"),
                             ("Bank account number 12282026. Paid 12-28-2026", "Paid 12-28-2026"),
                             ("SSN: 123-45-6789. Phone 123-456-7890", "Phone 123-456-7890"),
+                            ("SSN: 123-45-6789. Phone 1234567890", "Phone 1234567890"),
                             ("SSN: 123-45-6789. The last four are 6789, the fee is $6,789", "are 6789, the fee is $6,789"),
                             ("Bank account number 123456789. Total 1,234,567.89", "Total 1,234,567.89")):
             with self.subTest(text):
@@ -200,6 +202,9 @@ class TestTheWholeRecord(unittest.TestCase):
         r = clean_record({"id": "1", "type": "mail", "title": "", "text": "Bank account number: 123456789",
                           "link": "https://bank.example/a/123456789"}, "mail", ("mail",))
         self.assertNotIn("link", r)
+        r = clean_record({"id": "1", "type": "mail", "title": "", "text": "Ref 123456789",
+                          "link": "https://bank.example/account=123456789"}, "mail", ("mail",))
+        self.assertNotIn("123456789", json.dumps(r))
 
     def test_every_text_field_of_a_record(self):
         r = clean_record({"id": "1", "type": "mail", "title": "Account details", "source_ref": "Customer account number: 123456789",
