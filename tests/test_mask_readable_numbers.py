@@ -164,6 +164,7 @@ class TestTheWholeRecord(unittest.TestCase):
                 self.assertEqual(mask(text), text)
 
     COPIES = [("Form", "SSN: 123-45-6789\nPage 2\n123456789 Testley"), ("123 45 6789", "SSN: 123-45-6789"),
+              ("Bill 1234567890", "Bank account number: 1234-567-890"), ("12345678901", "Checking account number 123 4567 8901"),
               ("Copy 1234    5678", "Bank account number: 1234    5678"),
               ("Wire form", "Bank account number: 123456789012\nBeneficiary 1234-5678-9012"),
               ("Transfer 123456789012", "Bank account number: 1234 5678 9012"),

@@ -296,8 +296,8 @@ def again(text, seen):
             what = "%s|%s|%s" % (re.escape(v), plain, what)
 
         def hide(m, kind=kind, v=v):
-            if m[0].isdigit() and m[0] != v and len(re.search(r"\d*\Z", m.string[max(0, m.start() - 20):m.start()])[0] + m[0]
-                                                      + re.match(r"\d*", m.string[m.end():m.end() + 20])[0]) in (10, 11):
+            run = re.search(r"\d*\Z", m.string[max(0, m.start() - 20):m.start()])[0] + m[0] + re.match(r"\d*", m.string[m.end():m.end() + 20])[0]
+            if m[0] != v and run.isdigit() and len(m[0]) < len(run) <= 11:
                 return m[0]                             # the first digits of a phone number
             if re.fullmatch(r"\d{1,2}([ .\-])\d{1,2}\1\d{4}", m[0]) or (kind.startswith("bank") and _OWNER.search(m.string[max(0, m.start() - 70):m.start()])):
                 return m[0]                             # a day, a member's number
