@@ -22,6 +22,8 @@ import re
 _KEYWORD = r"(?i:pass(?:word|code|phrase)|passwd|pwd)"
 # words a code follows, and words before "code" that mean something that is not secret
 _DIGIT = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)"
+# "the code review is at 12 30" is about work, not about a secret
+_WORK = r"(?! (?:review|freeze|base|change|merge|push|walk|sprint|jam|camp|class|club)\b)"
 _CODE = r"(?:pass|\b)(?:code|pin)s?\b|\bpassword\b|\bcombination\b|\botp\b|\bcodes?\b"
 _NOT = r"(?<!zip )(?<!zip)(?<!postal )(?<!area )(?<!country )(?<!promo )(?<!discount )(?<!error )(?<!status )(?<!dress )(?<!qr )(?<!bar )(?<!source )"
 RULES = [
@@ -99,14 +101,14 @@ RULES = [
         r"(?=[A-Za-z0-9_\-.~%]*\d)(?=[A-Za-z0-9_\-.~%]*[A-Za-z])([A-Za-z0-9_\-.~%]{24,})"), 1),
     ("bank account or routing number", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b"), 0),
     # spelled out, as a voicemail's transcript writes it: "4 8 2 1", "4. 8. 2. 1.", "four eight two one", "48 21"
-    ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")[^\d\n«]{0,30}?(?<!\d)(\d(?:[ .,\-]{1,2}\d){3,9})(?![\d/])"), 1),
-    ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")[^\d\n«§]{0,30}?(?<![\d$])(\d{2}[ \-]\d{2}(?:[ \-]\d{2})?)(?![\d:/%])"), 1),
-    ("one-time code", re.compile(r"(?i)(?:" + _CODE + r")\W[^\n«]{0,30}?\b(" + _DIGIT + r"(?:[ ,.\-]+" + _DIGIT + r"){3,9})\b"), 1),
-    ("one-time code", re.compile(r"(?i)«hidden: [^»]+»[^\d\n«]{0,20}\b(?:again|repeat)\w*\b[^\d\n«]{0,20}?(\d(?:[ .,\-]{0,2}\d){3,9})(?![\d/])"), 1),
+    ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")" + _WORK + r"[^\d\n«]{0,30}?(?<!\d)(\d(?:[ .,\-]{1,2}\d){3,9})(?![\d/])"), 1),
+    ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")" + _WORK + r"[^\d\n«§]{0,30}?(?<![\d$])(\d{2}[ \-]\d{2}(?:[ \-]\d{2})?)(?![\d:/%]|-\d)"), 1),
+    ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")" + _WORK + r"\W[^\n«]{0,30}?\b(" + _DIGIT + r"(?:[ ,.\-]+" + _DIGIT + r"){3,9})\b"), 1),
+    ("one-time code", re.compile(r"(?i)«hidden: [^«»\n]{1,40}»[^\d\n«]{0,20}\b(?:again|repeat)\w*\b[^\d\n«]{0,20}?(\d(?:[ .,\-]{0,2}\d){3,9})(?![\d/])"), 1),
     # "OTP 482913", "Enter 482 913 in the app to sign in", "Use 482913 to verify"
     ("one-time code", re.compile(r"\bOTP\b[^\d\n«]{0,20}(\d{4,8}|\d{3}[ \-]\d{3})\b"), 1),
     ("one-time code", re.compile(r"(?i)\b(?:use|enter|type)\s+(\d{4,8}|\d{3}[ \-]\d{3})\b(?=[^.\n]{0,40}\b(?:log|sign|verif|confirm|authenticat))"), 1),
-    ("one-time code", re.compile(r"(?:(?i:verification|security|log-?in|sign-?in|one-time|access|confirmation) (?i:code)) (?i:is)?:?\s*(?=[A-Z\-]*\d)([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b"), 1),
+    ("one-time code", re.compile(r"(?:(?i:verification|security|log-?in|sign-?in|one-time|access|confirmation) (?i:code))(?: (?i:is))?\s{0,6}:?\s{0,6}(?=[A-Z\-]*\d)([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b"), 1),
     # on a line of its own under the sentence that announces it, as in a mail
     ("one-time code", re.compile(r"(?i)" + _NOT + r"\b(?:pass)?codes?\b[^\d\n«]{0,60}\n\s{0,6}(\d{4,8}|\d{3}[ \-]\d{3}|\d(?: \d){3,7})[ \t]*(?=\n|$)"), 1),
     # the answer to a question in a chat

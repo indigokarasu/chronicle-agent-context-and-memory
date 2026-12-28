@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from chronicle_server import sync
 from chronicle_server.index import Index
-from engine.connectors import Hosted
+from engine import connectors
 from engine.mask import mask
 
 HIDDEN = [  # (text, what must not come out)
@@ -25,6 +25,8 @@ HIDDEN = [  # (text, what must not come out)
     ("Use 482913 to verify your account", "482913"),
     ("Enter 482 913 in the app to sign in", "482 913"),
     ("Your verification code is ABC-4X9Z", "4X9Z"),
+    ("Your verification code: ABC-4X9Z", "4X9Z"),
+    ("Your verification code\nABC-4X9Z", "4X9Z"),
     ("Pat: What's the code?\nme: 4821", "4821"),
     ("me: pw is Kettle77!", "Kettle77"),
     ("Wifi: FakevilleGuest / Kettle77!", "Kettle77"),
@@ -42,6 +44,8 @@ SHOWN = [
     "QR code on page 4 5 6 7", "Barcode is 48291376", "Unicode is 1991 old", "Error code 4 0 4 4", "The day pass is $4821", "pass is 40 dollars",
     "Is the code ready?\nme: yes, by 1830", "one two three four, she counted", "Safe travels 12-3-26", "Pick 2 3 4 5 bowls",
     "New Wi-Fi 7 router <https://example.com/a/1b2c3d4e5f>", "Wi-Fi: 2 bars / 4821ms", "She was born in 1984", "Fakeville Code Ann. § 12-34-56",
+    "The code review is at 12 30 today", "The code review is on 12-03-2026", "The code expires on 12-03-2026",
+    "Postal code is one zero one two zero", "Error code four zero four four", "Your verification code: tomorrow",
 ]
 
 
@@ -58,7 +62,8 @@ class TestSpokenCodes(unittest.TestCase):
                 self.assertEqual(mask(text), text)
 
     def test_a_long_text_stays_quick(self):
-        for piece in ("code ", "code 4 ", "wifi: a ", "one two ", "password? ", "code\n", "4 8 2 9 "):
+        for piece in ("code ", "code 4 ", "wifi: a ", "one two ", "password? ", "code\n", "4 8 2 9 ", "«hidden: ",
+                      "verification code ", "verification code \n"):
             t = time.time()
             mask((piece * 40000)[:200000])
             self.assertLess(time.time() - t, 20, piece)
@@ -93,18 +98,22 @@ class TestNewRulesReachOldText(unittest.TestCase):
     def test_a_source_that_lists_changes_starts_over_when_the_rules_change(self):
         with tempfile.TemporaryDirectory() as d:
             index, source = Index(Path(d)), ChangesOnly()
-            c, hosted, spec = index.writer(), Hosted("x", source), {"one_per_title": False, "min_keep": 0.9, "stale_days": 0}
+            c, hosted, spec = index.writer(), connectors.Hosted("x", source), {"one_per_title": False, "min_keep": 0.9, "stale_days": 0}
             for _ in range(2):
                 sync.one_source(c, index, hosted, spec)
+            before = dict(c.execute("SELECT rid, hash FROM docs"))
             was = sync.MASK_VERSION
             try:
-                sync.MASK_VERSION = "other rules"
+                sync.MASK_VERSION = connectors.MASK_VERSION = "other rules"
                 sync.one_source(c, index, hosted, spec)
                 sync.one_source(c, index, hosted, spec)
+                after = dict(c.execute("SELECT rid, hash FROM docs"))
             finally:
-                sync.MASK_VERSION = was
+                sync.MASK_VERSION = connectors.MASK_VERSION = was
                 c.close()
             self.assertEqual(source.asked, [None, "b", None, "b"])
+            self.assertEqual(set(before), {"a", "b"})
+            self.assertEqual({k for k in after if after[k] != before[k]}, {"a", "b"})
 
 
 if __name__ == "__main__":
