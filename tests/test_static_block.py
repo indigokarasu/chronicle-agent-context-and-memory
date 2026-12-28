@@ -2,9 +2,10 @@
 Chronicle — what goes into EVERY system prompt.
 
 The provider's static block rides in every agent's system prompt, scheduled
-jobs included, whatever the turn is about. On the production store its
-"CRITICAL" section held old medical facts ("Fake Diagnostics" is critical by its name: medical facts are
-critical so they never decay), and its "USER PROFILE" an attended birthday.
+jobs included, whatever the turn is about. Its "CRITICAL" section could
+fill with old medical facts ("Fake Diagnostics" is critical by its name:
+medical facts are critical so they never decay), and its "USER PROFILE" with
+an attended birthday.
 Only safety facts belong there always; a medical fact never decays and
 surfaces when a message is about it. The profile is who the user is, not what
 happened to them.

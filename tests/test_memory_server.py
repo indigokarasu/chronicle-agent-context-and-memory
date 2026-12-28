@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -130,10 +131,47 @@ class TestLimits(Base):
         self.assertEqual(self.run_as(m, "guest", "memory_search", query="Pat bees kiln")["memories"], [])
         self.assertNotIn("attic", json.dumps(self.run_as(m, "phone", "memory_about", name="cello")))
 
+    def test_the_list_of_everything_saved(self):
+        m = self.memory()
+        for i in range(4):
+            self.run_as(m, "desk", "memory_remember", content="Desk note number %d" % i)
+        kept = self.run_as(m, "phone", "memory_remember", content="oolong", subject="user", attribute="favorite_tea")["belief_id"]
+        said = lambda who, **a: [x["text"] for x in self.run_as(m, who, "memory_list", **a)["memories"]]  # noqa: E731
+        self.assertEqual(len(said("desk")), 5)                   # desk reads everyone's
+        self.assertEqual(said("phone"), ["oolong"])              # phone its own
+        self.assertEqual(said("guest"), ["oolong"])              # a read client lists too
+        self.assertEqual(self.run_as(m, "phone", "memory_list")["memories"][0]["attribute"], "favorite_tea")
+        self.assertEqual(said("desk", limit=2) + said("desk", skip=2, limit=2) + said("desk", skip=4), said("desk"))
+        self.assertEqual(self.run_as(m, "desk", "memory_list", limit=1)["total"], 5)
+        self.set_client("desk", hide={"memory": ["number 2"]})
+        self.assertEqual((len(said("desk")), self.run_as(m, "desk", "memory_list")["total"]), (4, 4))
+        self.run_as(m, "phone", "memory_forget", belief_id=kept)
+        self.assertEqual(said("phone", skip=0), [])
+        self.run_as(m, "phone", "memory_remember", content="x" * 880 + " 482193 is your verification code for the bank")
+        self.assertNotIn("482193", json.dumps(self.run_as(m, "phone", "memory_list")))         # hidden before the text is cut
+
+    def test_what_is_saved_with_a_tool_is_never_taken_for_machine_output(self):
+        m = self.memory()
+        for text in ("[Important] the garage opens at nine", '{"garage": "blue door"}'):
+            self.run_as(m, "phone", "memory_remember", content=text)
+        self.assertEqual(self.run_as(m, "phone", "memory_list")["total"], 2)
+        self.assertEqual(len(self.run_as(m, "phone", "memory_search", query="garage")["memories"]), 2)
+        note = self.run_as(m, "phone", "memory_remember", content="the shed opens at nine")["belief_id"]
+        self.run_as(m, "phone", "memory_correct", belief_id=note, new_value="[Important] the shed opens at ten")
+        self.assertEqual(self.run_as(m, "phone", "memory_list")["total"], 3)
+        self.assertIn("at ten", json.dumps(self.run_as(m, "phone", "memory_search", query="shed")))
+
+    def test_the_newest_comes_first_within_a_day(self):
+        m = self.memory()
+        for text in ("pears", "plums", "apples", "figs"):
+            self.run_as(m, "phone", "memory_remember", content="We are out of " + text)
+            time.sleep(0.02)
+        self.assertEqual([x["text"].split()[-1] for x in self.run_as(m, "phone", "memory_list", limit=3)["memories"]], ["figs", "apples", "plums"])
+
     def test_a_read_client_cannot_write_by_any_route(self):
         m = self.memory()
         names = [t["name"] for t in m.tools_for(m.clients.by_id["guest"])]
-        self.assertEqual(names, ["memory_search", "memory_answer", "memory_about", "memory_status"])
+        self.assertEqual(names, ["memory_search", "memory_answer", "memory_about", "memory_list", "memory_status"])
         self.assertIn("may not use", self.run_as(m, "guest", "memory_remember", content="x")["error"])
         with self.assertRaises(sqlite3.OperationalError):     # nor on the thread its calls run on
             m.ro_pool.submit(lambda: m.core.store._conn().execute("DELETE FROM events")).result()
@@ -564,6 +602,12 @@ class TestProtocol(Base):
         self.assertEqual(self.ask("tools/list", {"_meta": {VERSION_KEY: "2031-01-01"}})[1]["error"]["code"], -32022)
         self.assertEqual(self.ask("initialize", meta, None)[0], 404)
 
+    def test_every_tool_has_a_title(self):
+        for t in self.ask("tools/list")[1]["result"]["tools"]:
+            self.assertTrue(t["title"] and t["title"] == t["annotations"]["title"])
+            self.assertIs(type(t["annotations"]["readOnlyHint"]), bool)
+            self.assertIs(type(t["annotations"]["destructiveHint"]), bool)
+
     def test_nonsense(self):
         for msg in ([], "x", {"id": 1}, {"jsonrpc": "2.0", "id": 1, "method": 4}):
             self.assertEqual(self.p.handle(self.desk, msg)[0], 400)
@@ -661,6 +705,94 @@ class TestCommandLine(unittest.TestCase):
         self.cli("call", "memory_search", '{"query": "bees"}', "--client", "desk", code=2)
         self.cli("client", "remove", "desk")
         self.cli("client", "off", "desk", code=2)
+
+    ASK = "\n".join(json.dumps(x) for x in (
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": LEGACY[0]}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "memory_remember", "arguments": {"content": "Pat Testley keeps bees"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "bees"}}}))
+
+    def start(self, name, *more):
+        out = self.cli("serve", "--stdio", "--client", name, "--setup", *more, stdin=self.ASK + "\n")
+        return [json.loads(x) for x in out.splitlines()]
+
+    def test_an_agent_that_starts_it_needs_no_setup(self):
+        answers = self.start("desk")
+        self.assertIn("keeps bees", json.dumps(answers[3]))
+        made = clients.read(self.home / "clients.json")["desk"]
+        self.assertEqual((made["access"], made["reads"], made["sources"], made["can_change"], made["token_sha256"]),
+                         ("write", [], [], "own", None))
+        s = Settings.load(self.home)
+        self.assertEqual(s.data["engine"]["embeddings"], {"model": "hashing"})       # nothing is looked for or sent
+        self.assertFalse(s.data["log"]["arguments"])
+        self.assertNotIn("Testley", (self.home / "logs" / "calls.jsonl").read_text())
+        for f in ("clients.json", "config.json", "chronicle.db"):
+            self.assertEqual((self.home / f).stat().st_mode & 0o777, 0o600)
+        # a second agent shares the folder, and does not see the first one's memories
+        search = self.ASK.splitlines()[3] + "\n"
+        self.assertNotIn("Testley", self.cli("serve", "--stdio", "--client", "phone", "--setup", stdin=search))
+        self.assertIn("Testley", self.cli("serve", "--stdio", "--client", "desk", "--setup", stdin=search))
+
+    def test_setup_leaves_what_is_there_alone(self):
+        self.cli("init")
+        self.cli("client", "add", "desk", "--write", "--reads", "*")
+        before = {f: (self.home / f).read_text() for f in ("config.json", "clients.json")}
+        self.start("desk")
+        self.assertEqual({f: (self.home / f).read_text() for f in before}, before)
+        self.cli("client", "off", "desk")
+        self.assertTrue(all("error" in a for a in self.start("desk")))          # turned off stays off
+        (self.home / "clients.json").write_text("{nope")
+        self.cli("serve", "--stdio", "--client", "desk", "--setup", code=2, stdin="")
+        self.assertEqual((self.home / "clients.json").read_text(), "{nope")
+        self.cli("serve", "--setup", "--client", "desk", code=2)
+        self.cli("serve", "--stdio", "--setup", "--client", "Not A Name", code=2, stdin="")
+
+    def test_agents_that_start_for_the_first_time_together(self):
+        cmd = [sys.executable, str(ROOT / "chronicle_server"), "serve", "--stdio", "--setup", "--client"]
+        run = [subprocess.Popen(cmd + ["agent%d" % (i % 3)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=self.env) for i in range(6)]
+        for i, p in enumerate(run):
+            p.stdin.write(self.ASK.replace("Testley", "Testley%d" % i) + "\n")
+            p.stdin.flush()
+        for i, p in enumerate(run):
+            out, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, 0, err)
+            self.assertIn("Testley%d keeps bees" % i, out.splitlines()[3], err)
+        self.assertEqual(set(clients.read(self.home / "clients.json")), {"agent0", "agent1", "agent2"})
+        self.assertEqual([f.name for f in self.home.iterdir() if f.name.endswith(".new")], [])
+
+    def test_a_change_of_the_clients_waits_for_the_one_before_it(self):
+        self.start("desk")
+        cmd = [sys.executable, str(ROOT / "chronicle_server")]
+        with clients.changing(self.home):                       # one program is slow, and has read the list already
+            known = clients.read(self.home / "clients.json")
+            others = [subprocess.Popen(cmd + more, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+                      for more in (["serve", "--stdio", "--setup", "--client", "phone"], ["client", "add", "laptop"])]
+            time.sleep(1.5)
+            self.assertEqual([p.poll() for p in others], [None, None])
+            known["tablet"] = {**known["desk"], "id": "tablet"}
+            clients.save(self.home / "clients.json", known)
+        for p in others:
+            self.assertEqual(p.wait(timeout=60), 0, p.communicate()[1])
+            p.communicate()
+        self.assertEqual(set(clients.read(self.home / "clients.json")), {"desk", "phone", "laptop", "tablet"})
+        # one that is stopped halfway leaves nothing behind that others wait for
+        hold = "import sys, time; sys.path.insert(0, %r); from pathlib import Path; from chronicle_server import clients\n" \
+               "with clients.changing(Path(%r)):\n    print('in', flush=True); time.sleep(60)" % (str(ROOT), str(self.home))
+        p = subprocess.Popen([sys.executable, "-c", hold], stdout=subprocess.PIPE, env=self.env)
+        self.assertEqual(p.stdout.readline().strip(), b"in")
+        p.kill()
+        p.communicate()
+        self.start("late")
+        self.assertIn("late", clients.read(self.home / "clients.json"))
+
+    def test_saving_only_when_asked_and_without_a_log(self):
+        usual, careful = self.start("desk"), self.start("desk", "--save-when-asked", "--no-log")
+        said = lambda a: (a[0]["result"]["instructions"], next(t for t in a[1]["result"]["tools"] if t["name"] == "memory_remember")["description"])  # noqa: E731
+        self.assertNotIn("only when", " ".join(said(usual)))
+        for text in said(careful):
+            self.assertIn("only when", text)
+        self.assertEqual(len((self.home / "logs" / "calls.jsonl").read_text().splitlines()), 2)      # both from the first start
 
     def test_what_it_prints_for_other_programs(self):
         for name in ("chronicle", "engine", "chronicle.config", "chronicle.server"):      # main() sets these for its own process

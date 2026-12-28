@@ -4378,8 +4378,7 @@ class RetrievalEngine:
             lines.append(d)
         # In every system prompt, so only what must never be acted against:
         # safety (an allergy, anaphylaxis, a DNR). "Critical" also covers
-        # medical facts, so they never decay -- on the production store that
-        # put old medical facts into every
+        # medical facts, so they never decay, and all of them went into every
         # agent's prompt, cron jobs included ("Fake Diagnostics" is critical by
         # its name). They still surface when a message is about them.
         crit = [c for c in self.store.query_beliefs(

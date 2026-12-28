@@ -21,8 +21,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
+import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from .settings import NAME, RESERVED, SettingsError, _unknown, write_private
@@ -90,6 +93,26 @@ def save(path: Path, clients: dict) -> None:
         _check(c)
     keep = [{k: v for k, v in c.items() if v is not None} for c in clients.values()]
     write_private(path, json.dumps({"clients": keep}, indent=1) + "\n")
+
+
+@contextmanager
+def changing(home: Path):
+    """One process at a time may read, change and save the files that say who may connect.
+
+    The lock belongs to the operating system, through SQLite: it ends with the process that holds
+    it, however that process ends, so nobody has to guess whether an old one still counts."""
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    f = home / "clients.lock"
+    os.close(os.open(f, os.O_CREAT | os.O_RDWR, 0o600))
+    c = sqlite3.connect(str(f), timeout=20, isolation_level=None)
+    try:
+        try:
+            c.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as e:
+            raise SettingsError("%s: another program is changing the clients (%s)" % (home, e))
+        yield
+    finally:
+        c.close()
 
 
 def new_token() -> str:

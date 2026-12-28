@@ -3,6 +3,24 @@
 All notable changes to the Chronicle Hermes plugin. Versioning follows the
 `version` in `plugin.yaml`.
 
+## 5.14.0
+
+Chronicle can now be installed as a Claude plugin, and any agent can start the memory server with one entry in its settings. Nothing changes for a Hermes install.
+
+**Added**
+
+- **A Claude plugin.** The memory server, the engine and a short skill in one folder, for Claude Code and for Cowork on your own computer. It works right after it is installed. Claude saves a memory when you ask, or when it offers and you say yes, and corrects one when you say that it has changed. It does not record your conversations, writes no call log, and on a new install sends nothing anywhere. The plugin is made from the same files as everything else here, so there is no second version of the engine: `scripts/build_claude_plugin.py` puts it together.
+- **`serve --setup`: one entry, nothing to set up first.** An agent that starts the server itself can now also create the folder and add itself. It can save, and reads only its own memories until you let it read more. A folder and agents that are there already are left as they are. `docs/server.md` has the entry to copy, for any agent.
+- **`serve --save-when-asked`** tells the agent to save only what the person asks it to keep. **`serve --no-log`** writes no call log.
+- **`memory_list`** lists the saved memories an agent may read, newest first, so that it can answer "what have you saved?". Until now an agent could only search.
+- **Every tool of the memory server has a title** that a person can read, such as "Save a memory".
+- **A privacy page**, `docs/privacy.md`: what each way of running Chronicle keeps, for how long, and what it can send.
+
+**Fixed**
+
+- A memory that began with `[Important]`, `[System ...]` or `{"` was saved but never found again, because search took it for machine output. That rule no longer applies to memories saved with a tool.
+- Two programs that changed the list of agents at the same moment could stop each other, or one could undo the other's change. They now take turns.
+
 ## 5.13.1
 
 Fixes for the memory server and the connectors that 5.13.0 added. If you use either one, update. A Hermes install without connectors was not affected.
@@ -304,7 +322,7 @@ to 5.8.35 did.
 
 ## Unreleased — the redaction sentinel is Hermes', and the pointer is on
 
-Pat: "`[redacted]` might confuse the system, why don't you just put the
+The owner: "`[redacted]` might confuse the system, why don't you just put the
 correct pointer to the secrets system in its place?" Both halves of that are
 right, and the second one has a specific answer in Hermes' own source.
 
@@ -991,9 +1009,9 @@ always included.
 
 **Every system prompt carries only what must always be there.** The memory
 provider's static block goes into every agent's system prompt — scheduled
-jobs included — whatever the turn is about. On the production store its
-"CRITICAL" section held old medical facts (medical facts are critical so they never decay,
-and "Fake Diagnostics" is medical by its name), and its "USER PROFILE" an
+jobs included — whatever the turn is about. Its "CRITICAL" section could
+fill with old medical facts (they are critical so they never decay, and
+"Fake Diagnostics" is medical by its name), and its "USER PROFILE" with an
 attended birthday. The always-on section now holds safety facts only (an
 allergy, anaphylaxis, a DNR); medical facts still never decay and still
 surface when a message is about them. The profile leaves out events — what
@@ -1016,7 +1034,7 @@ directives are the agent's own memory writes and are untouched.
 
 **The episode rule, tightened where it leaked and loosened where it lost.**
 Over 195 real messages 5.8.12 still made episodes of "Then proceed with the
-plex option…" and "Yes, and once everything is backed up, run zorblax again"
+second option…" and "Yes, and once everything is backed up, run zorblax again"
 (a command after "yes" or a leading clause), and would have dropped a story
 that opens like a question ("When we got to Riverton, …"). A command is now
 found after an affirmation or a leading "once/when/if …," clause — one that

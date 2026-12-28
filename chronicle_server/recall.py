@@ -74,6 +74,12 @@ class Recall:
 
     # -- saved memories
 
+    @staticmethod
+    def _corrected(c, belief_id) -> bool:
+        """whether this is the new version that a correction saved. What is saved or corrected with a tool is
+        there on purpose, so it is never taken for machine output"""
+        return c.execute("SELECT 1 FROM justifications WHERE belief_id=? AND rule='correction' LIMIT 1", (belief_id,)).fetchone() is not None
+
     def _memories(self, tag):
         """saved facts, notes and episodes with their vectors, read again after any change"""
         c = self.store._conn()
@@ -90,10 +96,10 @@ class Recall:
                                "json_extract(provenance, '$.source_type'), created_at FROM %s "
                                "WHERE status IN ('active', 'draft')" % (cols, when, table)):
                 text = r[3] or ""
-                if text.strip() and not self.skip.search(text):
+                if text.strip() and (not self.skip.search(text) or r[8] == "agent_tool_remember" or self._corrected(c, r[0])):
                     rows.append({"belief_id": r[0], "about": r[1] or "", "attribute": r[2] or "", "text": text,
                                  "owner": r[4], "acl": r[5], "status": r[6], "day": (r[7] or "")[:10],
-                                 "origin": r[8] or "", "saved": (r[9] or "")[:10], "kind": kind})
+                                 "origin": r[8] or "", "saved": (r[9] or "")[:10], "at": r[9] or "", "kind": kind})
         m = None
         width = max((len(v) for v in vec.values()), default=0)
         if np is not None and width:
@@ -302,6 +308,19 @@ class Recall:
             n[r["source"]] = n.get(r["source"], 0) + 1
             (first if n[r["source"]] <= cap else rest).append(r)
         return (first[:limit] + rest[:max(0, limit - len(first))])[:limit]
+
+    # -- everything
+
+    def listed(self, readable, gone=None) -> list:
+        """every saved memory this reader may see, the newest first"""
+        rows, _m = self._memories(meaning_tag(self.embedder))
+        rows = [r for r in rows if readable(r["owner"], r["acl"])
+                and not (gone and gone(r["kind"], r["about"], r["attribute"], r["text"]))]
+        return [{"type": "unconfirmed " + r["kind"] if r["status"] == "draft" else r["kind"],
+                 **({"about": r["about"]} if r["about"] not in ("general", "") else {}),
+                 **({"attribute": r["attribute"]} if r["attribute"] and r["kind"] == "fact" else {}),
+                 "text": window(r["text"], [], self.k["text_chars"]), "saved": r["saved"], "belief_id": r["belief_id"], "saved_by": r["owner"]}
+                for r in sorted(rows, key=lambda r: (r["at"], r["belief_id"]), reverse=True)]
 
     # -- one name
 

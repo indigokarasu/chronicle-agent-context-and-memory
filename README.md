@@ -12,7 +12,7 @@
 [![MIT License](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 [![No required services](https://img.shields.io/badge/required_services-none-6f42c1.svg)](#why-chronicle)
 
-Version: 5.13.1.
+Version: 5.14.0.
 
 Chronicle gives your Hermes agent durable long-term memory and safer working-memory
 compression in one install. Names, preferences, decisions, and prior work stay on
@@ -68,19 +68,25 @@ Start Hermes and try this small persistence test:
 ### Without Hermes
 
 Claude Code, Muse and any other agent that speaks MCP can use the same memory through the
-memory server, on your computer or on a server of your own. Several agents can share one
-memory, each with its own token and limits:
+memory server, on your computer or on a server of your own. Get the code:
 
 ```bash
 git clone https://github.com/indigokarasu/chronicle-agent-context-and-memory.git ~/chronicle-server
-cd ~/chronicle-server
-python3 -m chronicle_server init
-python3 -m chronicle_server client add claude --write --reads "*"
-python3 -m chronicle_server connect claude --stdio --format claude
 ```
 
-The last line prints the command that adds it to Claude Code. [The guide](docs/server.md)
-covers the other agents and running it on a server.
+Then add this to the agent's MCP settings, with the full path of your copy in place of `/path/to`:
+
+```json
+{"mcpServers": {"chronicle": {
+  "command": "python3",
+  "args": ["/path/to/chronicle-server/chronicle_server/__main__.py",
+           "serve", "--stdio", "--client", "my-agent", "--setup"]
+}}}
+```
+
+The first start creates the memory in `~/.chronicle`. Several agents can share it, each with its own
+limits. [The guide](docs/server.md) covers sharing, running it on a server, and connecting other data.
+What it keeps and sends is on the [privacy page](docs/privacy.md).
 
 ## What you get
 

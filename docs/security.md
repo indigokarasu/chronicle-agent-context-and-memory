@@ -48,8 +48,9 @@ that deployment.
 
 ## The memory server
 
-`python3 -m chronicle_server serve` listens for agents ([guide](server.md)). Nothing starts it
-for you, and the Hermes plugin never does.
+`python3 -m chronicle_server serve` listens for agents ([guide](server.md)). The Hermes plugin
+never starts it. An agent on your computer can start it over stdio, as the Claude plugin does; then it
+serves that one agent and listens on nothing.
 
 - **Where it listens.** `127.0.0.1` unless you change `listen.host`. Another address is refused
   until `listen.allowed_hosts` names the hosts clients use. A request for any other host, or from
@@ -66,7 +67,9 @@ for you, and the Hermes plugin never does.
   every answer, in the call log, and in the search index. This is a set of patterns
   (`engine/mask.py`), not a guarantee: a secret that nothing marks as one can pass.
 - **What it writes.** Its own folder, readable by you alone. `logs/calls.jsonl` holds each call and
-  its arguments; `log.arguments: false` leaves the arguments out.
+  its arguments; `log.arguments: false` leaves the arguments out, and `serve --no-log` writes none.
+- **What `serve --setup` gives an agent.** A client that can save and that reads its own memories only.
+  It never changes a client that is there already, so one that you turned off stays off.
 
 A [connector](connectors.md) is code that runs inside Chronicle, under Hermes or in the server. Only
 files your config names are loaded. It cannot change an outside service unless the config names the

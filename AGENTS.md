@@ -37,6 +37,9 @@ The codebase is split into plugin adapters at the root level and the core subsys
 ### Memory Server (`chronicle_server/`)
 Runs the engine without Hermes for any MCP client (`docs/server.md`). It uses the engine and nothing in the engine or the plugin imports it. `settings.py` and `clients.py` read its two files; `memory.py` holds the tools and every per-client limit; `protocol.py` is MCP without a transport, `http_transport.py` and `stdio_transport.py` carry it; `sync.py` and `index.py` keep the search index, `recall.py` ranks. Standard library only; `numpy` is optional and everything must work without it. No path, host or client name is written into the code.
 
+### Packaging (`packaging/`)
+One folder per agent whose plugin format needs files of its own. `packaging/claude/` holds the Claude plugin's manifest, icon, listing page and skill, and `scripts/build_claude_plugin.py` adds the engine and the server to them, unchanged. **Nothing that only Claude needs goes into `engine/` or `chronicle_server/`:** if packaging needs something from the server, add it as an option that any agent can use, as `serve --setup` is. The release workflow puts the built plugin on the branch `claude-plugin`; never edit that branch by hand.
+
 ---
 
 ## Critical Invariants & Rules
