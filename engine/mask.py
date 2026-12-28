@@ -266,27 +266,47 @@ def _sure(kind, text, a, b, about=""):
     return bool(_LOGIN.search(here)) if kind == "one-time code" else True
 
 
+# what a number is called where it stays readable although a bank's number in the same record looks the same
+_OWNER = re.compile(r"(?i)\b(?:member(?:ship)?|patient|medical record|mrn?|claim|loyalty|rewards?|miles|mileage|frequent[ -]?fl[iy]er|bonvoy|skymiles|aadvantage"
+                    r"|customer|client|subscriber|policy|booking|reservation|order)(?:['’]s)?"
+                    r"(?:[ \-/_*]{0,3}\b(?:card|id|number|num|no|nr|code|is))*[^\w\n«»]{0,6}(?:\n[^\w\n«»]{0,12})?$")
+_NUMBERS = ("card number", "government ID number", "bank account or routing number")
+_GAP = r"[\s.\-\u2010-\u2015_*]{0,3}"
+
+
 def again(text, seen):
-    """`text` with what mask() hid in the same record hidden everywhere else in it. `seen` is what mask() filled:
+    """`text` with what mask() hid in the same record hidden everywhere else in it, a long number also where it is
+    written with other spaces or dashes. `seen` is what mask() filled:
     {"hid": {value: kind}, "ok": the values it left readable, "sure": those hidden whatever else the record calls them}."""
+    def bare(v):
+        return re.sub(r"[\W_]", "", v).lower()
+    ok, sure, squeezed = {bare(v) for v in seen["ok"]}, {bare(v) for v in seen.get("sure", ())}, bare(text)
     for v, kind in seen["hid"].items():
-        plain = re.sub(r"\W", "", v)
-        if (kind not in _AGAIN or (v in seen["ok"] and v not in seen.get("sure", ())) or len(plain) < 4 or not re.search(r"\d", v) or v not in text
+        plain = bare(v)
+        if (kind not in _AGAIN or (plain in ok and plain not in sure) or len(plain) < 4 or not re.search(r"\d", v) or plain not in squeezed
                 or re.fullmatch(r"(?:19|20)\d\d(?:[01]\d[0-3]\d)?", plain)                                     # a year, a day
                 or (kind in ("PIN or door code", "one-time code") and len(plain) in (10, 11) and plain.isdigit())):   # a phone number
             continue
-        long = len(plain) >= 9 and plain.isdigit()      # a scan often glues words, or a form's other digits, to a long number
-        left, right = ("", "") if long and kind == "government ID number" else (r"(?<!\d)", r"(?!\d)") if long else (r"(?<!\w)", r"(?!\w)")
+        long = len(plain) >= 9 and plain.isdigit()
+        left, right = (r"(?<!\d)", r"(?!\d)") if long else (r"(?<!\w)", r"(?!\w)")
         if len(plain) < 6:                              # not a price, a time, a date or a part of a longer number
             left, right = r"(?<![\w$€£.,:/\-])(?<!\d )", r"(?![\w%]|[ .,:/\-]\d)"
-        text = re.sub(left + re.escape(v) + right, lambda m: "«hidden: %s»" % kind, text)
+        what = left + (_GAP.join(plain) if kind in _NUMBERS and len(plain) >= 8 else re.escape(v)) + right
+        if long and kind == "government ID number":     # a scan often glues words, or a form's other digits, to one
+            what = "%s|%s|%s" % (re.escape(v), plain, what)
+
+        def hide(m, kind=kind):
+            if re.fullmatch(r"\d{1,2}([ .\-])\d{1,2}\1\d{4}", m[0]) or (kind.startswith("bank") and _OWNER.search(m.string[max(0, m.start() - 70):m.start()])):
+                return m[0]                             # a day, a member's number
+            return "«hidden: %s»" % kind
+        text = re.sub(what, hide, text, flags=re.I)
     return text
 
 
 # Changes with the rules: text hidden by older rules can be told from text hidden by these.
-READABLE = 2                        # raise it when _readable() or again() changes what they decide
+READABLE = 3                        # raise it when _readable() or again() changes what they decide
 VERSION = hashlib.sha256("\n".join([r.pattern for _k, r, _g in RULES]
-                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _NEAR, _TIGHT, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER)]
+                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _NEAR, _TIGHT, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER, _OWNER)]
                                    + [str(READABLE)]).encode()).hexdigest()[:12]
 
 
@@ -359,14 +379,30 @@ def mask(text, hits=None, about="", seen=None):
     return again(text, seen) if seen["hid"] else text
 
 
+def _record(o):
+    return any(k in o for k in ("id", "title", "text"))
+
+
+def _sweep(o, seen):
+    """again() for every string that belongs to one record"""
+    if isinstance(o, str):
+        return again(o, seen)
+    if isinstance(o, dict):
+        return {k: v if (k in IDS and not isinstance(v, (dict, list, tuple))) or (isinstance(v, dict) and _record(v)) else _sweep(v, seen) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [v if isinstance(v, dict) and _record(v) else _sweep(v, seen) for v in o]
+    return o
+
+
 def mask_all(o, hits=None, about="", seen=None):
     """Mask every string inside a result. What one field of a record hides is hidden in its other fields too."""
     if isinstance(o, str):
         return mask(o, hits, about, seen)
     if isinstance(o, dict):
-        about, seen = str(o.get("title") or about), {"hid": {}, "ok": set(), "sure": set()}
+        about, top = str(o.get("title") or about), seen is None or _record(o)
+        seen = {"hid": {}, "ok": set(), "sure": set()} if top else seen
         out = {k: v if k in IDS and not isinstance(v, (dict, list, tuple)) else mask_all(v, hits, about, seen) for k, v in o.items()}
-        return {k: again(v, seen) if isinstance(v, str) and k not in IDS else v for k, v in out.items()} if seen["hid"] else out
+        return _sweep(out, seen) if top and seen["hid"] else out
     if isinstance(o, (list, tuple)):
         return [mask_all(v, hits, about, seen) for v in o]
     return o

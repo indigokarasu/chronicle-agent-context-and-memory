@@ -130,7 +130,7 @@ def clean_record(raw, source: str, types=()) -> dict:
                 raise ValueError("record %r: %s must start YYYY-MM-DD" % (rid, k))
             out[k] = v
     link = raw.get("link")
-    if isinstance(link, str) and re.match(r"https?://\S+$", link) and mask(link) == link:
+    if isinstance(link, str) and re.match(r"https?://\S+$", link) and mask(link) == link == again(link, seen):
         out["link"] = link
     return out
 
