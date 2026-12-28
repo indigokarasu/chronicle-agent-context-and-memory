@@ -360,7 +360,8 @@ def mask(text, hits=None, about="", seen=None):
                 if _readable(kind, m.re, m.string, a, b, about):
                     seen["ok"].add(v)
                     return m.group(0)
-                seen["hid"][v] = kind
+                if seen["hid"].get(v) not in ("card number", "government ID number"):      # called an account further on, it stays one
+                    seen["hid"][v] = kind
                 if _sure(kind, m.string, a, b, about):
                     seen.setdefault("sure", set()).add(v)
                 return m.group(0)[:a - m.start()] + note(kind) + m.group(0)[b - m.start():]

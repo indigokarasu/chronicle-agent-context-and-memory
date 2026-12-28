@@ -167,7 +167,12 @@ class TestTheWholeRecord(unittest.TestCase):
               ("Wire form", "Bank account number: 123456789012\nBeneficiary 1234-5678-9012"),
               ("Transfer 123456789012", "Bank account number: 1234 5678 9012"),
               ("", "Routing number: 110000000. Later: 11 0000 000"), ("Receipt", "Visa 4111 1111 1111 1111, ref 4111111111111111x"),
-              ("", "Checking account number 12345678901\n\nA\n12345 678901")]
+              ("", "Checking account number 12345678901\n\nA\n12345 678901"),
+              # a card or an ID stays hidden where the same record calls it a member's or a customer's number
+              ("Health plan", "SSN: 123-45-6789\nMember ID: 123456789"), ("Member ID 123456789", "Social Security number 123-45-6789"),
+              ("Clinic", "Patient number: 123 45 6789. SSN 123-45-6789"), ("Trip", "Passport number: 987654321\nCustomer number: 987654321"),
+              ("Loyalty card number 4111111111111111", "Paid by Visa 4111-1111-1111-1111"),
+              ("Form", "SSN: 123456789\nBank account number: 123456789\nMember ID: 123456789")]
 
     def test_a_copy_written_another_way_is_hidden_too(self):
         for title, text in self.COPIES:
@@ -183,6 +188,7 @@ class TestTheWholeRecord(unittest.TestCase):
     def test_what_a_copy_does_not_reach(self):
         for text, stays in (("Checking account number 123456789. Member ID: 123456789", "Member ID: 123456789"),
                             ("Bank account number 123456789. Claim number: 123 456 789", "Claim number: 123 456 789"),
+                            ("Passport number: 987654321. Known Traveler Number: 112233445", "Known Traveler Number: 112233445"),
                             ("Bank account number 12282026. Paid 12-28-2026", "Paid 12-28-2026"),
                             ("SSN: 123-45-6789. Phone 123-456-7890", "Phone 123-456-7890"),
                             ("SSN: 123-45-6789. The last four are 6789, the fee is $6,789", "are 6789, the fee is $6,789"),
