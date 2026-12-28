@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -62,6 +63,28 @@ class TestKnownNumbers(unittest.TestCase):
                              % (("\u200e", "\u200f") if name == "direction" else ("", "")), name)
             self.assertEqual(m.known_kinds("x " + w), {"private number"}, name)
         self.assertEqual(m.known_kinds("517-48-2094"), set())
+
+    def test_a_number_typed_with_other_digits_is_the_same_number(self):
+        for typed in ("\uff15\uff11\uff17\uff14\uff18\uff12\uff10\uff19\uff13", "".join(chr(0x660 + int(c)) for c in "517482093")):
+            listed(typed)
+            for t in (typed, "517-48-2093"):
+                self.assertEqual(m.mask(t), "«hidden: private number»")
+
+    def test_each_hidden_thing_is_counted_once(self):
+        for t in ("PIN: 4829", "PIN: \uff14\uff18\uff12\uff19"):
+            hits = {}
+            m.mask(t, hits)
+            self.assertEqual(hits, {"PIN or door code": 1}, t)
+
+    def test_the_list_can_go_away_while_a_text_is_read(self):
+        listed(ACCOUNT)
+        find = m._known_spans
+
+        def gone(text, known):
+            m.use_known()
+            return find(text, known)
+        with mock.patch.object(m, "_known_spans", gone):
+            self.assertEqual(m.mask("a 904417263358"), "a «hidden: private number»")
 
     def test_a_short_one_only_by_itself(self):
         listed("4417-2633", LICENCE)
@@ -143,7 +166,21 @@ class TestPieces(unittest.TestCase):
         listed(ACCOUNT)
         self.assertEqual(m.mask_parts([text[:at + 6], text[at + 6:]]), [whole[:at + 24], "«hidden: private number»" + whole[at + 24:]])
 
+    def test_a_secret_in_three_pieces_or_one_that_no_list_names(self):
+        self.addCleanup(m.use_known)
+        for named, pieces in ((True, ["9044", "1726", "3358"]), (True, ["9044172", "417263358"]), (True, ["see 9044 1726", "26 3358 end"]),
+                              (False, ["Account number: 9044", "1726", "3358"]), (False, ["PIN: 48", "29"]),
+                              (False, ["Your verification code is 48", "2913. It expires soon."])):
+            listed(ACCOUNT) if named else m.use_known()
+            out = m.mask_parts(pieces)
+            self.assertNotRegex(" ".join(out), r"\d", pieces)
+            self.assertTrue(all("«hidden: " in p for p in out), out)
+        m.use_known()
+        for pieces in (["Room 12", "2 beds"], ["PIN: 4829. Room 1", "17 beds"], ["Order 12", "34 of May"]):
+            self.assertEqual("".join(m.mask_parts(pieces)), "".join(map(m.mask, pieces)))
+
     def test_a_record_cut_short_ends_before_the_number(self):
+        self.addCleanup(m.use_known)
         listed(ACCOUNT)
         text = "x " * 100000
         for size in (3, 7, 12):
@@ -187,6 +224,36 @@ class TestList(unittest.TestCase):
         known.use(self.home)
         self.assertEqual(m.mask("517482093"), "517482093")
         self.assertIn("«hidden", m.mask(ACCOUNT))
+
+    def test_another_kind_for_a_number_is_one_change(self):
+        cli.main(["--home", str(self.home), "init"])
+        self.hide("add", given=ACCOUNT)
+        self.assertIn("1 added", self.hide("add", "--kind", "card number", given=ACCOUNT)[1])
+        self.assertIn("Nothing changed", self.hide("add", "--kind", "card number", given=ACCOUNT)[1])
+
+    def test_an_older_list_does_not_replace_a_newer_one(self):
+        cli.main(["--home", str(self.home), "init"])
+        self.hide("add", given=ACCOUNT)
+        read, reading, go_on = known.read, threading.Event(), threading.Event()
+
+        def slow(home, key=None):
+            got = read(home, key)
+            if threading.current_thread() is first:
+                reading.set()
+                go_on.wait(10)
+            return got
+        with mock.patch.object(known, "read", slow):
+            first = threading.Thread(target=known.use, args=(self.home,))
+            first.start()
+            self.assertTrue(reading.wait(5))
+            self.hide("add", given=LICENCE)
+            second = threading.Thread(target=known.use, args=(self.home,))
+            second.start()
+            second.join(0.3)
+            go_on.set()
+            first.join(5)
+            second.join(5)
+        self.assertIn("«hidden", m.mask(LICENCE))
 
     def test_the_key_can_be_in_another_folder(self):
         cli.main(["--home", str(self.home), "init"])

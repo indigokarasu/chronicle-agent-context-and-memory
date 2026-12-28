@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from pathlib import Path
 
 from engine import mask
@@ -18,6 +19,7 @@ from .settings import SettingsError, write_private
 
 KINDS = ("bank account or routing number", "card number", "government ID number", "private number")
 _loaded = {}                        # home -> (what the two files looked like, key, numbers)
+_lock = threading.Lock()            # an older list read by one request must not replace a newer one
 
 
 def files(home, key=None):
@@ -58,10 +60,11 @@ def read(home, key=None):
 def use(home, key=None) -> None:
     """Hide what this folder lists. Reads the files again only after one of them changed."""
     home = str(Path(home).resolve())
-    now = str(key), *map(_look, files(home, key))
-    if _loaded.get(home, (None,))[0] != now:
-        _loaded[home] = (now, *read(home, key))
-    mask.use_known(*_loaded[home][1:])
+    with _lock:
+        now = str(key), *map(_look, files(home, key))
+        if _loaded.get(home, (None,))[0] != now:
+            _loaded[home] = (now, *read(home, key))
+        mask.use_known(*_loaded[home][1:])
 
 
 def check(number) -> str:
@@ -73,7 +76,7 @@ def check(number) -> str:
 
 
 def change(home, add=(), remove=(), kind=KINDS[-1], key=None) -> int:
-    """Add or remove numbers; how many entries changed. Call it inside clients.changing()."""
+    """Add or remove numbers; how many numbers changed. Call it inside clients.changing()."""
     if kind not in KINDS:
         raise SettingsError("kind is one of: %s" % ", ".join(KINDS))
     lst, keyfile = files(home, key)
@@ -93,4 +96,4 @@ def change(home, add=(), remove=(), kind=KINDS[-1], key=None) -> int:
     for n in remove:
         new.pop(mask.fingerprint(n, key), None)
     write_private(lst, json.dumps({"numbers": new}, indent=1) + "\n")
-    return len(set(new.items()) ^ set(numbers.items()))
+    return len({n for n, _kind in set(new.items()) ^ set(numbers.items())})

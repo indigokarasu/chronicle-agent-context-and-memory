@@ -88,6 +88,11 @@ class TableConnector:
         self._bulk_days = (stamp, {k for k, x in n.items() if x >= BULK})
         return self._bulk_days[1]
 
+    @staticmethod
+    def _when(changed, created, bulk) -> str:
+        when, made = day(changed), day(created)
+        return made if made and (not when or (when in bulk and made < when)) else when
+
     def _records(self, rows, bulk):
         s, t, texts = self.s, self.s["text"], {}
         if isinstance(t, dict) and rows:
@@ -113,10 +118,7 @@ class TableConnector:
             full = r[t] if isinstance(t, str) else texts.get(r[t["join_column"]]) if t else None
             if full:
                 parts.append(str(full).strip())
-            when = day(r[s["date_column"]]) if s["date_column"] else ""
-            made = day(r[s["created_column"]]) if s["created_column"] else ""
-            if made and (not when or (when in bulk and made < when)):
-                when = made
+            when = self._when(r[s["date_column"]] if s["date_column"] else None, r[s["created_column"]] if s["created_column"] else None, bulk)
             rec = {"id": str(r[s["id_column"]]), "type": s["type"], "title": title or None,
                    "text": "\n".join(parts) or None, "when": when or None}
             if s["link_column"] and r[s["link_column"]]:
@@ -140,13 +142,16 @@ class TableConnector:
         if not words or (type and type != self.s["type"]):
             return []
         hay = " || ' ' || ".join("coalesce(CAST(%s AS TEXT), '')" % quote(k) for k in cols)
-        newest = ", %s DESC" % quote(self.s["date_column"]) if self.s["date_column"] else ""
+        dates = [quote(self.s[x]) if self.s[x] else "NULL" for x in ("date_column", "created_column")]
+        newest = ", newest(%s, %s) DESC, %s DESC" % (*dates, dates[0]) if self.s["date_column"] else ""        # the day it shows, then the time
         score = " + ".join(["(instr(lower(%s), ?) > 0)" % hay] * len(words))
         c = readonly(self.s["path"])
         try:
+            bulk = self._bulk(c)
+            c.create_function("newest", 2, lambda changed, created: self._when(changed, created, bulk))
             rows = self._select(c, "AND (%s) > 0" % score, (*words, *words),
                                 "ORDER BY (%s) DESC%s LIMIT %d" % (score, newest, int(limit)))
-            return self._records(rows, self._bulk(c))
+            return self._records(rows, bulk)
         finally:
             c.close()
 

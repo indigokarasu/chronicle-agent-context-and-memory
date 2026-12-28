@@ -314,7 +314,7 @@ def _readable(kind, rx, text, a, b, about=""):
         if b - a >= 30 and text[a:b].isdigit():
             return not _SLIP.search(here) or bool(_PARCEL.search(here))
         cheque = _CHEQUE.search(here)
-        banks = _bank(about) or _bank(near) or _ROW.search(text[b:b + 120])
+        banks = _bank(about) or _bank(near) or _ROW.search(text[b:b + 120]) or _named("bank", text[b:b + 120])
         if label and not banks:
             return True
         # "through June 30": the period of a statement, unless the title says property tax: that is the year of the bill
@@ -331,7 +331,7 @@ def _readable(kind, rx, text, a, b, about=""):
         if re.search(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit|debit|cvv2?|cvc|exp(?:iry|ires|iration)?\.?|card ?(?:holder|member)s?|billing)\b", around):
             return False
         # the label has to stand right before it: "the customer paid with 4111 ..." is about a card
-        return (not _NEVER.search(near[-45:]) and (bool(_TIGHT.search(near)) or _named("customer just", near))) or bool(
+        return (not _NEVER.search(near[-45:]) and (bool(_TIGHT.search(near)) or (_named("customer just", near) and not _bank(around) and not _bank(about)))) or bool(
             re.search(r"(?i)\b(?:tel|telefon|telefax|fax|phone|cell|mobile)(?: (?:number|no))?[.:#]{0,2} ?\+?$", near))
     if kind == "government ID number":
         # a post office box, unless the number is written as a Social Security number is
@@ -502,7 +502,7 @@ def _again(text, seen, cuts):
 
 
 # Changes with the rules: text hidden by older rules can be told from text hidden by these.
-READABLE = 8                        # raise it when _readable() or again() changes what they decide
+READABLE = 9                        # raise it when _readable() or again() changes what they decide
 VERSION = hashlib.sha256("\n".join([r.pattern for _k, r, _g in RULES]
                                    + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _UNIT, _HOME, _CHEQUE, _SLIP, _PARCEL, _LAND, _NEAR, _TIGHT, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _BOARD, _CALIFORNIA, _BUILDS, _SELLS, _INSURES, _PERSON, _DRIVER, _OWNER, _TAXES, _NO_TAXID)]
                                    + [str(READABLE)]).encode()).hexdigest()[:12]
@@ -518,7 +518,7 @@ SHORTEST = 7                        # a shorter number stands in too many places
 
 def bare_number(v) -> str:
     """A number as it is compared: without spaces and signs, letters in capitals."""
-    return re.sub(r"[\W_]", "", str(v)).upper()
+    return re.sub(r"[\W_]", "", _plain(str(v))).upper()
 
 
 def fingerprint(number, key: bytes) -> str:
@@ -542,11 +542,11 @@ def version() -> str:
     return VERSION + ("+" + _known[3] if _known else "") + ("~" + _mine[1] if _mine else "")
 
 
-def _known_spans(text):
+def _known_spans(text, known):
     """[(start, end, kind)] of every known number in the text, in order. One of 9 digits or more is found wherever its digits
     follow each other, also inside a longer run, and the whole run is then taken. A shorter one, or one with letters, is found only
     where it stands by itself, may be glued to a word, or has zeros before it: inside longer numbers it would turn up by chance."""
-    key, numbers, sizes, _stamp = _known
+    key, numbers, sizes, _stamp = known
     parts, most, spans = list(_PART.finditer(text)), max(sizes), []
 
     def kind_of(s):
@@ -598,7 +598,8 @@ def _known_spans(text):
 
 def known_kinds(text) -> set:
     """The kinds of the known numbers that show in a text, for a check of what Chronicle gives out."""
-    return {kind for _a, _b, kind in _known_spans(_plain(text))} if _known and text else set()
+    known = _known                          # read once: another thread may take the list away
+    return {kind for _a, _b, kind in _known_spans(_plain(text), known)} if known and text else set()
 
 
 def _luhn(d):
@@ -633,7 +634,7 @@ def mask(text, hits=None, about="", seen=None):
         return text
     seen = {"hid": {}, "ok": set(), "sure": set()} if seen is None else seen
     about = _plain(about)
-    return _on_plain(text, lambda t, cuts: _mask(t, hits, about, seen, cuts))
+    return _on_plain(text, lambda t, cuts: _mask(t, hits if cuts or t is text else None, about, seen, cuts))       # counted once
 
 
 def _mask(text, hits, about, seen, cuts):
@@ -644,8 +645,9 @@ def _mask(text, hits, about, seen, cuts):
             hits[kind] = hits.get(kind, 0) + 1
         return "«hidden: %s»" % kind
 
-    if _known:                              # first, so that no rule hides a part of one and leaves the rest
-        spans = [(a, b, note(kind)) for a, b, kind in _known_spans(text)]
+    known = _known
+    if known:                               # first, so that no rule hides a part of one and leaves the rest
+        spans = [(a, b, note(kind)) for a, b, kind in _known_spans(text, known)]
         text = (cuts or _Cuts(text)).put(text, spans) if spans else text
 
     for _ in range(60):                     # again until nothing changes: a label can have several codes after it
@@ -689,22 +691,28 @@ def _repeated(a, b) -> int:
 
 
 def _across(a, b, same, seen):
-    """Two neighbouring pieces, without a number that the cut between them went through. `same`: _repeated(a, b)."""
-    head, rest = b[same:same + 200], max(0, len(a) - same - 200)
-    tail = a[rest:]
-    whole, cut = tail + head, len(tail)
-    text, at = _plain(whole), _Cuts(whole).at
-    spans = _known_spans(text) if _known else []
+    """[(start, end, kind)] of the numbers that the cut between two neighbouring pieces went through, in a + b[same:]."""
+    rest = max(0, len(a) - same - 200)
+    whole, cut = a[rest:] + b[same:same + 200], len(a) - rest
+    text, at, known = _plain(whole), _Cuts(whole).at, _known
+    spans = _known_spans(text, known) if known else []
     for v, kind in seen["hid"].items():
         if kind in _NUMBERS and len(bare_number(v)) >= 7:
             spans += [(m.start(), m.end(), kind) for m in re.finditer(r"(?<!\d)%s(?!\d)" % _GAP.join(bare_number(v)), text, re.I)]
-    for x, y, kind in sorted(((at[x], at[y - 1] + 1, kind) for x, y, kind in spans), reverse=True):
-        mark = "«hidden: %s»" % kind
-        if x < cut and y > cut:                         # through the end of the first piece
-            a = a[:rest + x] + mark
-        if x < cut - same and y > cut - same:           # through the start of the second one
-            b = mark + b[y - (cut - same):]
-    return a, b
+    spans = [(at[x], at[y - 1] + 1, kind) for x, y, kind in spans]
+    return [(rest + x, rest + y, kind) for x, y, kind in spans if x < cut and y > cut - same]
+
+
+def _without(text, spans):
+    """`text` with a mark in place of every (start, end, mark), of which some may touch"""
+    out, pos, last = [], 0, None
+    for x, y, mark in sorted(spans):
+        x, y = max(x, 0), min(y, len(text))
+        if x >= y or y <= pos:
+            continue
+        out += [text[pos:x], mark] if last is None or x > pos else []
+        pos, last = y, mark
+    return "".join(out) + text[pos:]
 
 
 def mask_parts(parts, about=""):
@@ -713,12 +721,30 @@ def mask_parts(parts, about=""):
     through the number. Pieces next to each other may repeat some text."""
     parts = [p or "" for p in parts]
     same = [_repeated(a, b) for a, b in zip(parts, parts[1:])]
-    seen = {"hid": {}, "ok": set(), "sure": set()}
+    seen, about = {"hid": {}, "ok": set(), "sure": set()}, _plain(about)
     mask("\n".join(parts), about=about, seen=seen)
-    mask("".join(p[k:] for p, k in zip(parts, [0, *same])), about=about, seen=seen)
+    whole = "".join(p[k:] for p, k in zip(parts, [0, *same]))
+    cuts, starts = _Cuts(whole), []
+    _mask(_plain(whole), None, about, seen, cuts)
+    for p, k in zip(parts, [0, *same]):
+        starts.append((starts[-1][1] if starts else 0) - k)
+        starts[-1] = starts[-1], starts[-1] + len(p)
+    # a secret that stands in several pieces is taken out of each of them; one inside a piece is found there again
+    cut = [[] for _ in parts]
+    for x, y, mark in cuts.made:
+        at = [i for i, (a, b) in enumerate(starts) if x < b and y > a]
+        if not any(a <= x and y <= b for a, b in (starts[i] for i in at)):
+            for i in at:
+                cut[i].append((x - starts[i][0], y - starts[i][0], mark))
     for i, k in enumerate(same):
-        parts[i], parts[i + 1] = _across(parts[i], parts[i + 1], k, seen)
-    return [again(mask(p, about=about), seen) for p in parts]
+        a, b = parts[i], parts[i + 1]
+        # a few signs that are the same may be repeated text or chance: a number is looked for both ways
+        for n in {k, *(n for n in range(1, min(len(a), len(b), 19) + 1) if a.endswith(b[:n]))}:
+            for x, y, kind in _across(a, b, n, seen):
+                mark = "«hidden: %s»" % kind
+                cut[i].append((x, y, mark))
+                cut[i + 1].append((x - len(a) + n, y - len(a) + n, mark))
+    return [again(mask(_without(p, spans), about=about), seen) for p, spans in zip(parts, cut)]
 
 
 def _record(o):

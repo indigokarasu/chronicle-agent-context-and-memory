@@ -550,7 +550,8 @@ class TestTheLatest(Base):
                   "Pat\u2019s newest letter", "when was the last time I had tea"):
             self.assertTrue(recall.LATEST.search(q), q)
         for q in ("What is my last name", "his last name", "What did I buy last week", "tea in the last three months", "the last 5 years", "Did it rain last night",
-                  "What did I do last Friday", "the last resort", "how long does tea last", "at last", "which tea do I like", "what was her last name", "Did Pat move last year"):
+                  "What did I do last Friday", "the last resort", "how long does tea last", "at last", "which tea do I like", "what was her last name", "Did Pat move last year",
+                  "What was ordered in the last two months?", "What did we buy the last few days", "what have I read in the last 30 days"):
             self.assertFalse(recall.LATEST.search(q), q)
 
     @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
@@ -569,6 +570,40 @@ class TestTheLatest(Base):
         m = self.memory()
         r = self.run_as(m, "desk", "memory_search", query="latest tea", source="buys")["memories"]
         self.assertEqual([x["when"] for x in r][:2], ["2026-05-02", "2026-04-30"])
+
+    def more(self, rows):
+        with sqlite3.connect(self.letters) as c:
+            c.executemany("INSERT INTO buys VALUES(?,?,?,?)", rows)
+        c.close()
+
+    def test_hidden_records_do_not_use_up_the_newest(self):
+        self.more([(0, "Fakeville Market", "mint tea", "2026-06-20")] + [(1000 + i, "Corner Store", "secret list", "2026-07-0%d" % (1 + i % 9)) for i in range(45)])
+        self.config["recall"] = {"word_rows": 5, "per_source": 10}
+        self.write(self.config)
+        m = self.memory()
+        self.set_client("desk", hide={"buys": ["secret"]})
+        r = self.run_as(m, "desk", "memory_search", query="latest tea", source="buys")["memories"]
+        self.assertEqual(r[0]["when"], "2026-06-20")
+
+    def test_the_order_does_not_decide_whether_anything_matches(self):
+        two = ("green tea", "tea order", "order of green")
+        self.more([(1000 + i, "Stall %d" % i, "honey", "2020-01-02") for i in range(1200)] + [(3000, "Stall", "green tea order", "2025-01-01")]
+                  + [(4000 + i, "Booth %d" % i, two[i % 3], "2026-05-1%d" % (i % 9)) for i in range(150)])
+        m = self.memory()
+        dated = m.recall.dated
+        for m.recall.dated in (set(), dated):
+            self.assertTrue(self.run_as(m, "desk", "memory_answer", query="What was my last green tea order")["found"])
+
+    def test_a_direct_search_goes_by_the_day_it_shows(self):
+        with sqlite3.connect(self.letters) as c:
+            c.execute("CREATE TABLE stamps(id INTEGER PRIMARY KEY, item TEXT, at INTEGER)")
+            c.executemany("INSERT INTO stamps VALUES(?,?,?)", [(1, "tea", 1735689600000), (2, "tea", 1767225600), (3, "tea", 1700000000)])
+        c.close()
+        self.config["sources"].append({"name": "stamps", "path": "letters.db", "table": "stamps", "id_column": "id", "columns": ["item"], "date_column": "at"})
+        self.write(self.config)
+        m = self.memory()
+        r = self.run_as(m, "desk", "connector_read", connector="stamps", query="tea", limit=2)["records"]
+        self.assertEqual([x["when"] for x in r], ["2026-01-01", "2025-01-01"])
 
     @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
     def test_any_other_question_is_ranked_as_before(self):

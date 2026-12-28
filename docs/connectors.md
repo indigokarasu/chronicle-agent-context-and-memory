@@ -279,7 +279,7 @@ loyalty, order and booking numbers. An account number stays only when the text o
 it is one of those. It works with patterns, so it misses some, such as a
 password or an account number that nothing in its record says is one. If your store has a place for secrets, leave that place
 out. If it holds one file as many records, a label in one of them doesn't count for the others: call
-`mask_parts(pieces, title)` from `engine/mask.py` on all the pieces of a file before you store them. It also hides both halves of a number that was cut in two.
+`mask_parts(pieces, title)` from `engine/mask.py` on all the pieces of a file before you store them. It also hides every part of a number, code or PIN that was cut into pieces.
 
 **Keep sign-ins away from the data.** Take the path of a sign-in file in `options`. Never return
 anything from it, and never read a table that holds keys or tokens.

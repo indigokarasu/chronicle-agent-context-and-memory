@@ -360,6 +360,9 @@ class TestSpeed(unittest.TestCase):
         for t in ("Fakeville Works card number 29999012345678", "Fakeville Works 123456789012 account\nin the mail with your loan"):
             self.assertEqual(mask(t), t)
         self.assertIn("«hidden: card", mask("Fakeville Works charged Visa card number 29999012345678"))
+        self.assertIn("«hidden: card", mask("Example Savers. Fakeville Works card number 29999012345678"))         # with both names near, it is a bank's
+        self.assertIn("«hidden: bank", mask("Fakeville Works account number 123456789. Example Savers"))
+        self.assertEqual(mask("Fakeville Works account number 123456789. Thank you"), "Fakeville Works account number 123456789. Thank you")
         self.assertIn("«hidden: bank", mask(bank))
         self.assertIn("«hidden: bank", mask("Fakeville Works. Bank account 1234-56789-012"))
         self.assertNotEqual(version(), plain)
