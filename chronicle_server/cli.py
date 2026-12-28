@@ -121,6 +121,31 @@ def c_use(a):
     print("\n".join(ex.use(a.home, ex.find(a.path), name, a.copy)))
 
 
+def c_hide(a):
+    """The number is asked for, never taken from the command line: that would leave it in the shell's history."""
+    from collections import Counter
+
+    from . import known as kn
+    key = Settings.load(a.home).hidden_key
+    if a.what == "list":
+        numbers = kn.read(a.home, key)[1]
+        for kind, n in sorted(Counter(numbers.values()).items()):
+            print("%3d  %s" % (n, kind))
+        if not numbers:
+            print("No numbers are listed.")
+        return
+    if sys.stdin.isatty():
+        from getpass import getpass
+        given = [getpass("The number (it does not show as you type): ")]
+    else:
+        given = [x for x in sys.stdin.read().splitlines() if x.strip()]
+    with cl.changing(a.home):
+        n = kn.change(a.home, key=key, **{a.what: given}, **({"kind": a.kind} if a.kind else {}))
+    print("%d %s. It counts from the next request, and the next refresh takes it out of the search index."
+          % (n, "added" if a.what == "add" else "removed") if n else "Nothing changed: %s." % (
+              "it was on the list already" if a.what == "add" else "it was not on the list"))
+
+
 # -- running
 
 def open_memory(a):
@@ -195,8 +220,15 @@ def c_call(a):
 
 def c_check(a):
     """Opens everything the server would open, and says what is wrong."""
+    from . import known as kn
     mem, bad = open_memory(a), []
     try:
+        try:
+            n = len(kn.read(a.home, mem.settings.hidden_key)[1])
+            if n:
+                print("hidden      %d of your own numbers, wherever they stand" % n)
+        except SettingsError as e:
+            bad.append(str(e))
         if mem.clients.problem:
             bad.append(mem.clients.problem)
         if not mem.clients.by_id:
@@ -328,6 +360,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("path", nargs="?", help="its chronicle.db, or the folder that holds it")
     p.add_argument("--client", help="the agent that may read and change it (not needed when there is only one)")
     p.add_argument("--copy", action="store_true", help="work with a copy, and leave the original to whoever uses it now")
+    p = add("hide", c_hide, "always hide a number of your own, such as an account number, also where no label stands beside it")
+    p.add_argument("what", choices=["add", "remove", "list"])
+    p.add_argument("--kind", help="what to call it: bank account or routing number, card number, government ID number, or private number")
     p = add("serve", c_serve, "run the server over HTTP, or over stdio for one client")
     p.add_argument("--stdio", action="store_true")
     p.add_argument("--client", help="with --stdio: which client this is")

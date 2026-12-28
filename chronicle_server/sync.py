@@ -11,7 +11,7 @@ import time
 
 from engine.connectors import ConnectorError, now
 from engine.embeddings import EmbeddingsUnavailable, embedder_model_tag, pack
-from engine.mask import VERSION as MASK_VERSION
+from engine.mask import version as mask_version
 from engine.passages import split_passages
 
 from .index import Index, embed_text, np, recipe
@@ -75,7 +75,7 @@ def one_source(c, index, hosted, spec, accept_shrink=False) -> dict:
     cut = "%s/%d:" % (recipe(spec.get("passages", PIECES)), spec["one_per_title"])
     have = dict(c.execute("SELECT DISTINCT rid, hash FROM docs WHERE source=?", (name,)))
     known = {rid: h[len(cut):] for rid, h in have.items() if h.startswith(cut)}
-    key, made, by = "cursor:" + name, "made_by:" + name, cut + MASK_VERSION
+    key, made, by = "cursor:" + name, "made_by:" + name, cut + mask_version()
     state = dict(c.execute("SELECT k, v FROM state WHERE k IN (?,?)", (key, made)))
     # a source that lists only what changed starts over when its rows were cut or masked by other rules
     since = state.get(key) if have and state.get(made) == by else None

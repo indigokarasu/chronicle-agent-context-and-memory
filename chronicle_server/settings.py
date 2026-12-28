@@ -26,6 +26,10 @@ DEFAULTS = {
     "sources": [],
     "recall": {},
     "refresh_minutes": 60,          # how often a running server reads the sources again; 0 never
+    "hidden_key": "hidden.key",     # the key to the list of numbers to hide; it can be in another folder
+    # Local companies, so that an account number is shown or hidden rightly: "customer" for a water company or a homeowners'
+    # association (its numbers stay readable), "bank" for a bank that Chronicle doesn't know.
+    "companies": {"customer": [], "bank": []},
     "maintenance": True,            # off when Hermes runs on the same store and does its upkeep
     "log": {"calls": True, "arguments": True, "writes": False},
 }
@@ -70,7 +74,7 @@ class Settings:
         _unknown(data, DEFAULTS, "config.json")
         self.data = copy.deepcopy(DEFAULTS)
         for k, v in data.items():
-            if k in ("listen", "log"):
+            if k in ("listen", "log", "companies"):
                 _unknown(v, DEFAULTS[k], k)
                 self.data[k].update(v)
             else:
@@ -78,6 +82,9 @@ class Settings:
         m = self.data["refresh_minutes"]
         if isinstance(m, bool) or not isinstance(m, (int, float)) or m < 0:
             raise SettingsError("refresh_minutes is a number of minutes, or 0 for never")
+        for k, v in self.data["companies"].items():
+            if not isinstance(v, list) or not all(isinstance(x, str) and len(re.sub(r"\W", "", x)) >= 3 for x in v):
+                raise SettingsError("companies.%s is a list of names of at least 3 letters" % k)
         _unknown(self.data["recall"], RECALL, "recall")
         self.recall = {**RECALL, **self.data["recall"]}
         try:
@@ -113,6 +120,10 @@ class Settings:
     @property
     def db(self) -> Path:
         return self.path(self.data["db"])
+
+    @property
+    def hidden_key(self) -> Path:
+        return self.path(self.data["hidden_key"])
 
     @property
     def index_dir(self) -> Path:

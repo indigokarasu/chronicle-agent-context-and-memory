@@ -7,7 +7,8 @@ Each record, passage and saved memory is scored the same way:
 The nudges: words in the title, how recent it is, down for a source's own bulk pattern
 (`demote`) and for memories nobody confirmed. Without an embedding model the meaning part
 drops out and `close` goes by words alone. The numbers are settings (`recall`), because
-`close_meaning` belongs to a model. Who may see what is the caller's decision: `sources`
+`close_meaning` belongs to a model. A question about the latest of something puts the good
+matches from a table with dates newest first; every other question is ranked by match. Who may see what is the caller's decision: `sources`
 for records, `readable(owner, acl)` for memories.
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ import math
 import re
 import threading
 from datetime import date
+from itertools import islice
 
 from engine.mask import mask
 
@@ -26,6 +28,12 @@ STOP = set("a an and any are as at be been but by can could did do does doing fo
            "his how i in is it its just last me my of on or our she should so some tell than that the their them then "
            "there these they this those to us was we were what when where which who whom whose why will with would you "
            "your about most recent ever s t please know name called".split())
+# "the latest", "most recently", "when did I last", "my last order", but not "last name", "last week" or "at last"
+_SPAN = (r"(?! (?:name|year|month|week|night|minute|resort|spring|summer|fall|autumn|winter|few|couple|two|three|four|five|six|ten|\d+"
+         r"|days?|weeks?|months?|years?|\w+day)\b)")                    # "the last two months" is a time, not an order
+LATEST = re.compile(r"(?i)\b(?:latest|newest|most recent(?:ly)?)\b|\b(?:did|have|has|had|was|were) (?:[\w'\u2019]+ ){1,3}last\b" + _SPAN
+                    + r"|\b(?:my|our|the|his|her|their|\w+['\u2019]s) last\b" + _SPAN + r" \w")
+NEARLY = 0.08                       # scores this close to a source's best count as equally good when the newest is asked for
 CONFIRMED = ("user_direct", "user_directive", "agent_tool_remember", "correction", "connector")
 SAVED = (("facts", "fact", "entity_id, attribute, value", "valid_from"),
          ("notes", "note", "subject, note_type, body", "valid_from"),
@@ -69,6 +77,7 @@ class Recall:
         self.index, self.store, self.embedder, self.k = index, store, embedder, numbers
         self.skip = re.compile(numbers["skip"], re.I)
         self.demote = {s["name"]: re.compile(s["demote"], re.I) for s in specs if s["demote"]}
+        self.dated = {s["name"] for s in specs if s.get("date_column")}
         self.cards = [s["name"] for s in specs if s["cards"]]
         self.lock, self.saved, self.stamp = threading.Lock(), None, None
 
@@ -150,10 +159,11 @@ class Recall:
     def search(self, query, limit, sources, readable, *, exact=None, hide=None) -> dict:
         """-> {"results", "close_match"}; `exact` keeps only what contains that phrase, `hide(source)` gives
         the rule for what must be left out"""
-        words, have = terms(query), {}
+        dated = self.dated.intersection(sources) if not exact and LATEST.search(query) else set()
+        words, have = [w for w in terms(query) if not (dated and w in ("latest", "newest", "recently"))], {}      # these say the order
         q, tag, note = self._query_vector(query)
         rows, m = self._memories(tag)
-        found, total, hold = [], len(rows), {w: {i for i, r in enumerate(rows) if stem(w).search(r["hay"])} for w in words}
+        found, best, total, hold = [], [], len(rows), {w: {i for i, r in enumerate(rows) if stem(w).search(r["hay"])} for w in words}
         if self.index.exists():
             with self.index.reader() as c:
                 ix = self.index.loaded(c, tag)
@@ -161,16 +171,18 @@ class Recall:
                 have = {w: {r[0] for r in c.execute("SELECT rowid FROM words WHERE words MATCH ?", (phrase(w),))}
                         for w in words if phrase(w)}
                 weight = self._weights(words, have, hold, total)
-                found = self._records(c, ix, q, have, weight, sources, exact, self._gone(c, sources, hide))
+                found, best = self._records(c, ix, q, have, weight, sources, exact, self._gone(c, sources, hide), dated)
         else:
             weight = self._weights(words, {}, hold, total)
-        found += self._saved(rows, m, q, hold, weight, words, readable, exact, hide("memory") if hide else None)
-        found.sort(key=lambda r: -r["score"])
+        saved = self._saved(rows, m, q, hold, weight, words, readable, exact, hide("memory") if hide else None)
+        found = sorted(found + saved, key=lambda r: -r["score"])
+        top = sorted(best + saved, key=lambda r: -r["score"])[:5]          # whether anything matches does not depend on the order asked for
+        self._newest_first(found, dated)
         out = self._mix(found, limit)
         absent = [w for w in words if not any(self._holds(r, w) for r in out)]
-        share = self._share(query, words, {w for w in words if have.get(w) or hold[w]}, weight, found[:5])
+        share = self._share(query, words, {w for w in words if have.get(w) or hold[w]}, weight, top)
         # near only by the names in the question: not one of them speaks of what was asked
-        close = any(r["close"] for r in found[:5]) and not (share is not None and share < 0.3)
+        close = any(r["close"] for r in top) and not (share is not None and share < 0.3)
         for r in out:
             r["text"] = r.pop("_head", "") + window(r["text"], words, self.k["text_chars"], r.get("title"))
             r.pop("_words", None)
@@ -201,11 +213,25 @@ class Recall:
         except (TypeError, ValueError):
             return self.k["recent"] / 2
 
-    def _records(self, c, ix, q, have, weight, sources, exact, gone=frozenset()) -> list:
+    @staticmethod
+    def _newest_first(rows, dated, of=lambda r: r):
+        """Among the rows of each dated source that match about equally well, the newest first. What lies ahead, such
+        as next month's appointment, comes after them. Other rows keep their place."""
+        today = date.today().isoformat()
+        for source in dated:
+            at = [i for i, x in enumerate(rows) if of(x)["source"] == source and of(x)["when"]]
+            if at:
+                best = max(of(rows[i])["score"] for i in at)
+                at = [i for i in at if of(rows[i])["score"] >= best - NEARLY]
+                for i, x in zip(at, sorted((rows[i] for i in at), key=lambda x: (of(x)["when"] <= today, of(x)["when"]), reverse=True)):
+                    rows[i] = x
+
+    def _records(self, c, ix, q, have, weight, sources, exact, gone=frozenset(), dated=()) -> tuple:
+        """(the rows to show, the five that match best): with an order by date the two can differ"""
         k, m = self.k, ix["m"]
         allowed = {ix["code"][s] for s in sources if s in ix["code"]}
         if not allowed:
-            return []
+            return [], []
         sims = m @ q if m is not None and q is not None and m.shape[1] == len(q) else None
 
         def cos(n):
@@ -240,6 +266,10 @@ class Recall:
                 if per.get(s, 0) < k["word_rows"]:
                     per[s] = per.get(s, 0) + 1
                     cand.add(n)
+            for s in dated:                              # the newest are looked at too, however many match as well
+                newest = (n for (n,) in c.execute("SELECT n FROM docs WHERE source=? AND day<>'' AND day<=? ORDER BY day DESC, n DESC",
+                                                  (s, date.today().isoformat())) if n not in gone and n in ix["src"])
+                cand.update(islice(newest, k["per_source"]))
         out, ids = [], sorted(cand)
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
@@ -260,15 +290,21 @@ class Recall:
                     "close": close, "id": rid, "link": link, "source_ref": ref,
                     "passage": None if passage is None else passage + 1, "_words": {w for w in have if n in have[w]}}))
         out.sort(key=lambda x: (-x[0], x[1]))
-        res, seen = [], set()
-        for _s, _rid, grp, r in out:
-            if grp not in seen:
-                seen.add(grp)
-                res.append(r)
-        for r in res[:120]:
+        best = self._one_each(out)[:5]
+        self._newest_first(out, dated, lambda x: x[3])
+        res = self._one_each(out)[:120]
+        for r in res:
             if (r["passage"] or 1) > 1:
                 r["_head"] = self._head(c, r)
-        return res[:120]
+        return res, best
+
+    @staticmethod
+    def _one_each(rows) -> list:
+        """the first row of every group"""
+        seen = {}
+        for _s, _rid, grp, r in rows:
+            seen.setdefault(grp, r)
+        return list(seen.values())
 
     def _saved(self, rows, m, q, hold, weight, words, readable, exact, gone=None) -> list:
         k = self.k
