@@ -13,6 +13,8 @@ Numbers that a person looks up and that open nothing stay as they are: member, p
 customer, claim, loyalty, order and booking numbers.
 
 It is a filter over text, not a guarantee: a secret nobody labelled as one can pass.
+The owner can list their own numbers to close that gap: use_known() hides those wherever
+they stand, label or not (chronicle_server/known.py keeps the list).
 
 Stdlib only, no package-relative imports.
 """
@@ -20,7 +22,9 @@ Stdlib only, no package-relative imports.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
+import unicodedata
 
 _KEYWORD = r"(?i:pass(?:word|code|phrase)|passwd|pwd)"
 # words a code follows, and words before "code" that mean something that is not secret
@@ -35,6 +39,12 @@ _NOT_TRIP = (r"(?<!zip )(?<!zip)(?<!postal )(?<!area )(?<!country )(?<!promo )(?
 _LINE = r"[ \t\r*_=\-|>]*"               # what a mail puts around a number on a line of its own
 _DAY = r"(?!(?:19|20)\d\d[ \-])"
 _DIALLED = re.compile(r"(?<![\w#&;/=.\-])([*#]?\d{3,8})\s?[#*](?![\w*])")
+_LOAN = (r"\b(?:loan|mortgage|heloc|home equity line)(?:['’]s)?(?:[ \t\-/_]{1,3}(?:loan|account|acct\.?|agreement|servicing|identification|reference|contract))*"
+         r"[ \t\-/_]{0,3}(?:number|num\b|nbr\b|no\b|nr\b|id\b(?:[ \t]{0,2}(?:number|no\b|#))?|#)")
+# a tax ID as its form calls it: "Payer's federal ID no.", "FEIN", "Employer identification number (EIN)"
+_TAXID = (r"(?<![a-z])(?:itin|f?ein|p?tin|irs(?=[ \t]{0,2}(?:#|no\b|num|id\b))|tax(?:payer)?(?:['’‘]?s)?[ _]?(?:id(?:entification)?|[l1|]d)|fed(?:eral|\.)?[ _]id(?:entification)?"
+          r"|(?:payer|payor|payee|employer|recipient['’‘]?s|lender['’‘]?s|borrower['’‘]?s)(?:['’‘]?s)?(?:[ _]{1,2}(?:federal|state|tax|employer))*[ _]{1,2}(?:id|i\.d\.?|identification))(?![a-z])"
+          r"(?:[^\w\n«»]{0,4}(?:number|num|nbr|no|nr|f?ein|tin|is)\b){0,4}[^\w\n«»]{0,8}(?:\n[^\w\n«»]{0,12})?")
 RULES = [
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), 0),
     ("API key or token", re.compile(
@@ -68,6 +78,7 @@ RULES = [
         r"(?i)\b(?:account|acct|a/c|routing|aba|rtn|transit)\.?\s*(?:number|num|no\.?|nbr|#)?\s*(?:is|:|#|=)?\s*(\d[\d \-]{6,18}\d)\b"), 1),
     ("bank account or routing number", re.compile(
         r"(?i)(?<![\d\-])(\d{7,17})\s*[|:\-]?\s*(?:routing|account (?:number|no\.?|#)|acct)\b"), 1),
+    ("PIN or door code", re.compile(r"\b(?:PIN|Pin|pin)\s*[:#]?\s*(\d{3}(?:[ \-]\d{3}){1,3})(?=\s*#)"), 1),            # a meeting's, in groups
     ("PIN or door code", re.compile(
         r"(?i)\b(?:pin(?: code| number)?|cvv2?|cvc2?|security code|(?:door|gate|garage|entry|building|alarm|safe|lock ?box|lock|callbox|call box)"
         r" ?(?:code|combination|pin))[\"'`*]*\s*(?:is|=|:|#|-)?\s*[\"'`*#]*(\d{3,8})(?!\d|[./]\d)"), 1),
@@ -109,6 +120,10 @@ RULES = [
         r"(?i)https?://[^\s\"'<>)«]*?(?:reset|password|log-?in|sign-?in|magic|verify|activat|confirm)[^\s\"'<>)«]*?[/=]"
         r"(?=[A-Za-z0-9_\-.~%]*\d)(?=[A-Za-z0-9_\-.~%]*[A-Za-z])([A-Za-z0-9_\-.~%]{24,})"), 1),
     ("bank account or routing number", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b"), 0),
+    # after its label also one that a scan or a typing mistake made invalid
+    ("bank account or routing number", re.compile(
+        r"\b(?i:iban)\b(?i:[ \t]{0,2}(?:number|no|nr)\b)?[^\w«»]{0,12}([A-Z]{2}[ \t]?\d{2}(?:[ \t]?[A-Z0-9]){10,30}(?!\w)"
+        r"|[A-Za-z]{2}[ \t]?\d{2}(?:[ \t]?[A-Za-z]{4})?(?:[ \t]?(?=[A-Za-z]{0,3}\d)[A-Za-z0-9]{4}){2,7}(?:[ \t]?\d{1,3}\b)?)"), 1),
     # spelled out, as a voicemail's transcript writes it: "4 8 2 1", "4. 8. 2. 1.", "four eight two one", "48 21"
     ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")" + _WORK + r"[^\d\n«]{0,30}?(?<!\d)(\d(?:[ .,\-]{1,2}\d){3,9})(?![\d/])"), 1),
     ("one-time code", re.compile(r"(?i)" + _NOT + r"(?:" + _CODE + r")" + _WORK + r"[^\d\n«§]{0,30}?(?<![\d$])(\d{2}[ \-]\d{2}(?:[ \-]\d{2})?)(?![\d:/%]|-\d)"), 1),
@@ -141,9 +156,14 @@ RULES = [
                                     r"[^\d«»$]{0,40}?[(\[#* ](\d{3,8})(?![\d,/:%]|\.\d|-\d)"), 1),
     ("government ID number", re.compile(r"(?i)\bpassport\b[^\d«»]{0,30}?\b((?=[A-Z0-9]*\d{6})[A-Z]{0,2}\d{6,9})\b"), 1),
     ("government ID number", re.compile(r"(?i)\b(?:ssn|social security|itin|ein|tax(?:payer)? ?id(?:entification)?)\b[*_ \t]*(?:number|no\.?|#)?[*_ \t:#\-]*\n?[*_ \t]*(\d{2}-?\d{7}|\d{3}-?\d{2}-?\d{4})(?![\d\-])"), 1),
+    ("government ID number", re.compile(r"(?i)" + _TAXID + r"(\d{2}[ \-]?\d{7}|\d{3}-?\d{2}-?\d{4})(?![\d\-])"), 1),
     ("bank account or routing number", re.compile(r"(?i)\b(?:account|acct|a/c|iban)\.?\s*(?:number|num|no|nbr|#)[^\d«»\n]{0,40}\n?[ \t\r\n*_:#]*" + _DAY + r"(\d(?:[ \-]{0,3}\d){6,18})(?![\w])"), 1),
     ("bank account or routing number", re.compile(r"(?i)\brouting\b[^\d«»]{0,60}?(?<![\d\-])(\d{9})(?![\d\-])"), 1),
     ("bank account or routing number", re.compile(r"(?i)\baccount\b[^\d«»\n]{0,40}#\s*" + _DAY + r"(\d(?:[ \-]?\d){7,16})(?![\w])"), 1),
+    # a loan's own number, and not the number of an application, a case or a loan officer
+    ("bank account or routing number", re.compile(r"(?i)" + _LOAN + r"[^\w\n«»]{0,8}(?:\n[^\w\n«»]{0,12})?" + _DAY + r"(\d(?:[ \-]?\d){5,18})(?![\w])"), 1),
+    ("bank account or routing number", re.compile(r"(?i)" + _LOAN + r"\b[^\d«»]{0,40}?(?<![\w\-])(\d{9,19})(?![\w\-])"), 1),
+    ("bank account or routing number", re.compile(r"(?<![\w.%=/\-])(\d{30,99})(?![\w%=\-])"), 1),       # the line for the machine on a payment slip
     ("PIN or door code", re.compile(r"(?i)\bclaim id\b[^\d«»]{0,40}?\bpin\b[^\d«»]{0,20}(\d{6,14})\b"), 1),
     ("password", re.compile(r"(?i)\b(?:password|passwd|passphrase|pass)[*_]*[ \t]+(?!(?:reset|expires?|must|should|will|was|is)\b)((?=[^\s]*[A-Za-z])(?=[^\s]*\d)(?!https?:)[A-Za-z0-9!@#$%^&?+]{6,24})(?![\w=:@./\-])"), 1),
     ("password", re.compile(r"(?i)\b(?:password|passwd|passphrase)[*_]*[ \t]*:[*_ \t\r]*\n" + _LINE + r"((?!https?:|\[|<|«)[^\s«»<>\[\]]{5,40})" + _LINE + r"(?=\n|$)"), 1),
@@ -153,7 +173,13 @@ RULES = [
     ("gift card code", re.compile(r"(?i)\byour code\b[^\w«»]{0,20}((?=[A-Z0-9\-]*\d)(?=[A-Z0-9\-]*[A-Z])[A-Z0-9][A-Z0-9\-]{11,24})\b"), 1),
     ("one-time code", re.compile(r"(?im)^[^\w\n«]{0,4}(\d{4,8}|\d{3}[ \-]\d{3})\b(?=[^\d\n«»]{0,40}\b(?:log-?in|sign-?in|verification|security|access|recovery|one[- ]?time)\s+(?:code|passcode|pin)\b)"), 1),
     ("PIN or door code", re.compile(r"(?i)\bthe code has been entered\b[^\d«»]{0,20}(\d{4,8})\b"), 1),
+    # a number written as a company's tax ID is, on a page about taxes: _taxes() says which pages those are
+    ("government ID number", re.compile(r"(?<![\w\-./])\d{2}[ \t]?-[ \t]?\d{7}(?![\w\-]|\.\d)"), 0),
+    # a Social Security number that a scan misread: "§23-45-6789", "l23-4S-6789"
+    ("government ID number", re.compile(r"(?<![\w\-./§$|!])(?=[^\n]{0,10}[A-Za-z§$|!])[0-9OoQDIl|!iSs§$ZzBGbgq]{3}[\-~][0-9OoQDIl|!iSs§$ZzBGbgq]{2}[\-~][0-9OoQDIl|!iSs§$ZzBGbgq]{4}(?![\w\-])"), 0),
 ]
+_DASHED, _MISREAD = RULES[-2][1], RULES[-1][1]
+_LETTER_DAY = re.compile(r"[A-Za-z](?:0\d|1[0-2]|[0-3]\d)-[0-3]\d-(?:19|20)\d\d\Z")      # "S12-31-2026"
 # Identifiers a caller has to hand back unchanged. A link is not here: one that carries a
 # secret is dropped where the record is built (engine/connectors.py).
 IDS = {"id", "ref", "record_id", "belief_id", "proposal_id", "entity_id", "next"}
@@ -177,26 +203,99 @@ _PAYCARD = re.compile(r"(?i)\b(?:visa|master ?card|amex|american express|discove
 _OTHER = re.compile(
     r"(?i)\b(?:member(?:ship)?(?! (?:fdic|sipc|nyse|finra))|loyalty|rewards?|miles|mileage|frequent fl[iy]er|insurance(?! corp)|insurer|policy(?:holder| no| num)|subscriber|health ?plan"
     r"|patient|mrn?|medical|clinic|hospital|laborator(?:y|ies)|specimen|physician|dob|date of birth|electric|gas company|utilit(?:y|ies)|kwh|con ?ed(?:ison)?|pg ?& ?(?:amp; ?)?e|pge|pse ?& ?g|comed|fpl|eversource|entergy|xcel energy|duke energy|dominion energy|national grid|british gas|edf|water|sewer|internet|wireless|broadband|at&t|verizon|t-?mobile|vodafone|comcast|xfinity|spectrum|hoa|homeowners"
-    r"|condominium|condo|strata|(?:apartment|unit|home|property) owners|parcel|assessor|customer(?! (?:service|care|support|agreement))|client id|aws|amazon web services|order|invoice|shipment|tracking|ups|fedex|usps|dhl"
+    r"|condominium|condo|strata|property tax(?:es)?|tax (?:collector|assessor)|(?:apartment|unit|home|property) owners|parcel|assessor|customer(?! (?:service|care|support|agreement))|client id|aws|amazon web services|order|invoice|shipment|tracking|ups|fedex|usps|dhl"
     r"|airlines?|hotel|flight|booking|reservation|subscription|library|museum|gym|studio|points|bonvoy|skymiles|aadvantage|mileage ?plus|trueblue|avios)\b")
+# a home's own account with its association: "Property: 12 Example Street, Unit 4. Account number: ...", and not "Example Bank, National Association"
+_UNIT = re.compile(r"(?i)\b(?:unit|apt\.?|apartment|lot)[ \t]{0,3}#?[ \t]{0,3}\d")
+_HOME = re.compile(r"(?i)\bproperty:|(?<!national )\bassociation\b|\b(?:assessments?|(?:association|maintenance|monthly) (?:dues|fees?)|property manage(?:r|ment))\b")
+# the slip of a card or loan bill, which holds the whole number in one long line of digits
+_LAND = re.compile(r"(?i)\bproperty tax|\btax (?:collector|assessor)\b")
+_SLIP = re.compile(r"(?i)\b(?:remit|payments?|amount (?:due|enclosed)|enclosed|statement|minimum due|p\.? ?o\.? box)\b")
+_PARCEL = re.compile(r"(?i)\b(?:tracking|shipment|shipping|usps|ups|fedex|dhl|label|receipt|voucher|ballot)\b")
+LINE = 20                           # so many digits in a row are no number that somebody would look up
+# a scanned cheque: the number on it is the payer's bank account, whoever it was written to
+_CHEQUE = re.compile(r"(?i)\b(?:pay to the|to the order of|post(?:ed)? date)\b")
 _LABEL = (
     r"(?:member(?:ship)?|loyalty|rewards?|bonvoy|honors|skymiles|aadvantage|mileage ?plus|rapid ?rewards|trueblue|avios|frequent[ -]?fl[iy]er|miles|mileage|subscriber|policy|insurance|insured"
     r"|health plan|group|rx ?(?:bin|grp|group|pcn)|customer|client|patient|medical record|mrn?|specimen|order|booking|reservation|itinerary|confirmation|ticket|record locator|reference|case|claim"
     r"|invoice|tracking|shipment|aws|hoa|parcel|permit|provider|npi|library)")
-_NEAR = re.compile(r"(?i)\b" + _LABEL + r"\b[^\d\n«»]{0,28}?(?:\n[^\d\n«»]{0,12})?$")
-_TIGHT = re.compile(r"(?i)\b(?:" + _LABEL + r"|club|id|control|barcode|meeting|imei|serial)(?:['’]s)?"
-                    r"(?:[ \-/_*]{0,3}\b(?:card|account|program|plan|club|id|number|num|no|nr|code|control|is))*[^\w\n«»]{0,6}(?:\n[^\w\n«»]{0,12})?$")
+_AFTER = r"\b[^\d\n«»]{0,28}?(?:\n[^\d\n«»]{0,12})?$"
+_NEAR = re.compile(r"(?i)\b" + _LABEL + _AFTER)
+_JUST = (r"(?:['’]s)?(?:[ \-/_*]{0,3}\b(?:card|account|program|plan|club|id|number|num|no|nr|code|control|is))*[^\w\n«»]{0,6}(?:\n[^\w\n«»]{0,12})?$")
+_TIGHT = re.compile(r"(?i)\b(?:" + _LABEL + r"|club|id|control|barcode|meeting|imei|serial)" + _JUST)
 _NEVER = re.compile(r"(?i)\b(?:ssn|social security|passport|tax|ein|itin|driver|password|passcode|pin|otp|verif\w*|cvv2?|bank|routing|checking|savings|iban|beneficiary|visa|mastercard|amex|credit|debit|gift)\b")
 _LOGIN = re.compile(r"(?i)\b(?:sign(?:ing)?[ -]?(?:in|up)|log(?:ging)?[ -]?(?:in|on)|login|verif\w*|otp|one[- ]?time|authenticat\w*|2fa|expires?|security|password|don.t share|never share|access code)\b"
                     r"|(?i:e-?mail|gmail|outlook|icloud) account")
 _DOOR = re.compile(r"(?i)\b(?:doors?|gate|garage|lock\w*|entry|enter|entrance|building|lobby|buzz\w*|dial|press|code|pin|passcode|password|call ?box|key ?pad|elevator|combination|combo|meeting|conference|join|tap|zoom|alarm|safe)\b")
-_TRAVEL = re.compile(r"(?i)\b(?:booking|reservation|reserved?|flight|airlines?|hotel|check[ -]?in|itinerary|order|ticket|stay|guests?|rental|restaurant|table|appointment|tour|delivery|pick ?up)\b")
+_TRAVEL = re.compile(r"(?i)\b(?:booking|reservation|reserved?|flight|airlines?|hotel|check[ -]?in|itinerary|order|ticket|airbnb|vrbo|stay|guests?|rental|restaurant|table|appointment|tour|delivery|pick ?up)\b")
 _PLAINCODE = re.compile(
     r"(?i)\b(?:naics|sic|cpt|icd(?:-?10)?|hcpcs|hs|product|order|item|model|mail|search|subject|study|safety|building|residential|electrical|mechanical|plumbing|energy|fire|standards|administrative"
     r"|historical|reference|color|colour|project|cost|job|department|dept|billing|procedure|diagnosis|booking|reservation|tariff|vehicle|penal|civil|tax)\s+codes?\b[^\w«]{0,6}$")
 _TRADE = re.compile(r"(?i)\b(?:contractors?|builders?|plumb\w+|electricians?|brokers?|realtors?|real estate|construction|improvement|roofing|estimator|inspect\w*|bankers?|nurs\w+|physicians?|pharmac\w+|notary|nmls)\b"
                     r"|\b(?:insurance|life|agents?|agency|medical|dental|professional|business|liquor|software|sales\w*)\s+licen[sc]e\b")
+# the board that gives a trade its licence, or a state's name before a number in digits only, which no driver's licence there is
+_BOARD = re.compile(r"(?i)\b(?:cslb|c\.s\.l\.b\.|(?:cal)?(?:dre|bre)|contractors?\b[^\n]{0,20}\blic(?:en[sc]e)?s?\b|bonded (?:and|&) insured|insured (?:and|&) bonded)\b")
+_CALIFORNIA = re.compile(r"(?i)\b(?:ca|calif(?:ornia)?)\.? (?:state )?(?:contractors? |insurance )?lic(?:en[sc]e)?\b[^\w\n]{0,4}(?:(?:number|no|num)\b)?[^\w\n]{0,6}(?:is )?$")
+# a signature: the trade a few lines above "License # 01234567", each with the form its own licences have, and nothing a person fills in about themselves
+_BUILDS = re.compile(r"(?i)\b(?:contractors?|plumb(?:er|ing)|electricians?|electric|construction|remodel\w*|renovations?|roof(?:er|ing)|landscap\w+)\b")
+_SELLS = re.compile(r"(?i)\b(?:brokers?|brokerage|realtors?|realty|real estate)\b")
+_INSURES = re.compile(r"(?i)\binsurance\b")
+_PERSON = re.compile(r"(?i)\b(?:dob|birth\w*|born|applicants?|tenants?|renters?|passengers?|ssn|social security|vehicle|rental car|issued|expir\w+)\b")
 _DRIVER = re.compile(r"(?i)\b(?:driver'?s?|driving|dl|dmv|state id|identification|class|sex|height)\b")
+
+
+# pages about taxes, where 12-3456789 is somebody's tax ID, and what such a number is called when it is something else
+_TAXES = re.compile(
+    r"(?i)(?<![a-z])(?:f?ein|itin|ssn|irs|w-?2[cg]?|w-?9|109[89](?:-?[a-z]{1,4})?|(?:form|schedule) ?(?:9\d\d|1\d{3}|k-?1)|(?-i:P?TINs?))(?![a-z0-9])|\btaxpayer|\bsocial security\b|\b501 ?\(?c"
+    r"|\btax[ _](?:[il1|]d|ident|return|year|form|statement|withh|exempt|deductible)|\b(?:income|federal|state|payroll|withholding)[ _](?:income[ _])?tax|\bfed(?:eral|\.)?[ _](?:id|identification|employer)\b"
+    r"|\b(?:payers?|payors?|payees?|employers?|donees?|transferors?|nonprofit|borrowers?)\b|(?<!intended )\brecipient(?:['’‘]?s|\(s\)|[ /]*(?:tin|identification))\b")
+_NO_TAXID = re.compile(r"(?i)(?:\b" + _LABEL + r"|\b(?:part|item|sku|model|serial|product|catalog|file|folio|escrow|license|licence|phone|tel|fax|ext|p\.?o\.?|purchase order|job|project|lot|docket|loan|account|acct))" + _JUST)
+
+
+def _taxes(text, a, b, about) -> bool:
+    """Whether text[a:b], written as a tax ID is, stands on a page about taxes and nothing right before it calls it something else."""
+    near = text[max(0, a - 70):a]                       # "SSN, ITIN, FEIN or file no." is a tax ID all the same
+    return (not _NO_TAXID.search(near) or bool(re.search(r"\b(?:FEIN|ITIN|EIN)\b", near))) and bool(_TAXES.search(about) or _TAXES.search(text[max(0, a - 400):a] + " # " + text[b:b + 250]))
+
+
+# ---- companies the owner named, because the words above cannot hold every local one
+_mine = None                        # ({"customer": pattern, "bank": pattern}, stamp)
+
+
+def use_companies(customer=(), bank=()) -> None:
+    """Names to know besides the ones above: `customer`, whose account numbers are customer numbers and stay readable, and
+    `bank`, whose account numbers are hidden. Nothing turns it off."""
+    global _mine
+    names = {"customer": sorted(filter(None, customer)), "bank": sorted(filter(None, bank))}
+    found = {}
+    for kind, given in names.items():
+        if given:
+            one = r"(?i)(?<!\w)(?:%s)" % "|".join(r"\s+".join(map(re.escape, n.split())) for n in given)
+            found.update({kind: re.compile(one + r"(?!\w)"), kind + " near": re.compile(one + _AFTER), kind + " just": re.compile(one + _JUST)})
+    _mine = (found, hashlib.sha256(repr(names).encode()).hexdigest()[:12]) if found else None
+
+
+def _named(kind, text):
+    return bool(_mine and kind in _mine[0] and _mine[0][kind].search(text))
+
+
+def _bank(text):
+    return bool(_BANK.search(text)) or _named("bank", text)
+
+
+def _other(text):
+    return bool(_OTHER.search(text)) or _named("customer", text) or bool(_UNIT.search(text) and _HOME.search(text))
+
+
+def _sender(text, a, b, about):
+    """Whether text[a:b] is the short number that a text message came from: "72975: Your code is 482913"."""
+    if not re.fullmatch(r"\d{5,6}", text[a:b]) or text[b:b + 1] != ":" or text[max(0, a - 1):a] not in ("", "\n"):
+        return False
+    if re.fullmatch(r"\W*%s\W*" % text[a:b], about) or ("\n" + text).count("\n%s:" % text[a:b]) > 1:       # the conversation's name, or two lines of it
+        return True
+    line = text[b + 1:b + 400].split("\n", 1)[0]                        # the code itself stands further on
+    number = r"(?:«hidden: |(?:\d{4,8}|\d{3}[ \-]\d{3})\b)"
+    return bool(re.search(r"(?i)\b(?:(?:code|pin|otp|passcode|password)(?: is| was)?[:\s#]{1,4}|(?:use|enter) )" + number + "|^ ?" + number, line))
 
 
 def _readable(kind, rx, text, a, b, about=""):
@@ -205,22 +304,25 @@ def _readable(kind, rx, text, a, b, about=""):
         return False
     near, before = text[max(0, a - 70):a], text[max(0, a - 300):a]
     here = before + " # " + text[b:b + 120]
-    label = bool(_NEAR.search(near)) and not _NEVER.search(near[-45:])
+    label = (bool(_NEAR.search(near)) or _named("customer near", near)) and not _NEVER.search(near[-45:])
     if kind == "bank account or routing number":
         if (re.search(r"(?i)\b(?:routing|aba|iban|transit)\b[^\d]{0,25}$", near) or re.match(r"[A-Z]{2}\d\d", text[a:b])
                 or re.match(r"[^\w]{0,3}(?i:routing)", text[b:b + 14])):
             return False
         if re.search(r"\+[\d \-]{0,4}$", near):                         # a phone number
             return True
-        banks = _BANK.search(about) or _BANK.search(near) or _ROW.search(text[b:b + 120])
+        if b - a >= 30 and text[a:b].isdigit():
+            return not _SLIP.search(here) or bool(_PARCEL.search(here))
+        cheque = _CHEQUE.search(here)
+        banks = _bank(about) or _bank(near) or _ROW.search(text[b:b + 120]) or _named("bank", text[b:b + 120])
         if label and not banks:
             return True
-        # "through June 30": the period of a statement
-        if re.search(r"(?i)\bthrough\b[^\n]{0,24}\n?[^\d\n]{0,30}$|\bthrough\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", near):
+        # "through June 30": the period of a statement, unless the title says property tax: that is the year of the bill
+        if not _LAND.search(about) and re.search(r"(?i)\bthrough\b[^\n]{0,24}\n?[^\d\n]{0,30}$|\bthrough\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", near):
             return False
-        if about and _OTHER.search(about) and not banks:
+        if about and _other(about) and not banks and not _CHEQUE.search(text, max(0, a - 1500), b + 1500):     # a file about a home can hold scanned cheques
             return True
-        return not _BANK.search(here) and not _BANK.search(about) and bool(_OTHER.search(here))
+        return not cheque and not _bank(here) and not _bank(about) and _other(here)
     if kind == "card number":
         around = text[max(0, a - 90):a] + " # " + text[b:b + 60]
         # "cc# to order it for your cell. 4111 ... 09/28 123": a card's date after it, or "cc" before it
@@ -229,7 +331,7 @@ def _readable(kind, rx, text, a, b, about=""):
         if re.search(r"(?i)\b(?:visa|master ?card|amex|american express|discover|credit|debit|cvv2?|cvc|exp(?:iry|ires|iration)?\.?|card ?(?:holder|member)s?|billing)\b", around):
             return False
         # the label has to stand right before it: "the customer paid with 4111 ..." is about a card
-        return (not _NEVER.search(near[-45:]) and bool(_TIGHT.search(near))) or bool(
+        return (not _NEVER.search(near[-45:]) and (bool(_TIGHT.search(near)) or (_named("customer just", near) and not _bank(around) and not _bank(about)))) or bool(
             re.search(r"(?i)\b(?:tel|telefon|telefax|fax|phone|cell|mobile)(?: (?:number|no))?[.:#]{0,2} ?\+?$", near))
     if kind == "government ID number":
         # a post office box, unless the number is written as a Social Security number is
@@ -237,13 +339,22 @@ def _readable(kind, rx, text, a, b, about=""):
             return not re.fullmatch(r"\d{3}[ .\-]\d{2}[ .\-]\d{4}", text[a:b])
         # a contractor's or a broker's licence is on their website. One that nothing describes may be a driver's.
         lic = re.search(r"(?i)\blicen[sc]e\b[^\d\n]{0,24}$", near)
-        return bool(lic) and bool(_TRADE.search(near)) and not _DRIVER.search(here) and not re.fullmatch(r"[A-Z]\d{7,8}", text[a:b])
+        trade = _TRADE.search(near) or (re.fullmatch(r"\d{6,8}", text[a:b]) and (_CALIFORNIA.search(near) or _BOARD.search(near + " # " + text[b:b + 60])))
+        wide = text[max(0, a - 400):a] + " # " + text[b:b + 150]
+        if not trade and not _PERSON.search(wide):
+            trade = any(re.fullmatch(form, text[a:b]) and rx.search(wide) for form, rx in ((r"\d{6,7}", _BUILDS), (r"0\d{7}", _SELLS), (r"0[A-Z]\d{5}", _INSURES)))
+        return bool(lic) and bool(trade) and not _DRIVER.search(here) and not re.fullmatch(r"[A-Z]\d{7,8}", text[a:b])
     if kind == "gift card code":
         return bool(re.search(r"(?i)\bclaim\s*(?:number|no\.?|#)[^\w]{0,6}(?:is\s*)?$", near)) and not re.search(r"(?i)\b(?:gift|redeem|redemption|prize|voucher)\b", here)
     if kind == "one-time code":
+        if _sender(text, a, b, about):
+            return True
         if _LOGIN.search(re.sub(r"(?i)check[ -]?in", "", here[-420:])):
             return False
         return bool(_PLAINCODE.search(near)) or (bool(re.search(r"(?i)\b(?:confirmation|booking|reservation|order)\b[^\d\n]{0,20}$", near)) and bool(_TRAVEL.search(here + " " + about)))
+    phone = re.search(r"\+(\d[\d ().\-]{2,18})$", near) if kind == "PIN or door code" else None
+    if phone and len(re.sub(r"\D", "", phone[1])) <= 9 <= len(re.sub(r"\D", "", phone[1] + text[a:b])) <= 13:
+        return True                                     # the end of the number to dial, before "PIN"
     if kind == "PIN or door code":
         if rx is _DIALLED:                      # any number before a "#" or a "*": only a code where the words say so
             line = text[text.rfind("\n", 0, a) + 1:a] + (text[b:] + "\n").split("\n", 1)[0]
@@ -261,7 +372,7 @@ def _sure(kind, text, a, b, about=""):
     """Whether the words around the hidden text[a:b] say what it is. It is then hidden everywhere in its record, also
     where another line calls it a customer number."""
     if kind == "bank account or routing number":
-        return bool(_BANK.search(text[max(0, a - 70):a]) or _BANK.search(about) or _ROW.search(text[b:b + 120]))
+        return bool(_bank(text[max(0, a - 70):a]) or _bank(about) or _ROW.search(text[b:b + 120]))
     here = text[max(0, a - 300):a] + " # " + text[b:b + 120]
     return bool(_LOGIN.search(here)) if kind == "one-time code" else True
 
@@ -274,12 +385,94 @@ _NUMBERS = ("card number", "government ID number", "bank account or routing numb
 _GAP = r"[\s.\-\u2010-\u2015_*]{0,3}"
 
 
+# ---- a copy to read: numbers are also written with soft hyphens, long dashes, wide digits and signs that nobody sees
+class _Signs(dict):
+    """What str.translate puts for a sign: dashes, spaces and digits in their plain form, nothing for one that cannot be seen."""
+    def __missing__(self, o):
+        c = chr(o)
+        kind = unicodedata.category(c) if o > 126 else ""
+        if kind == "Cf" or o == 0x34F or 0xFE00 <= o <= 0xFE0F:
+            v = ""
+        elif kind == "Pd" or o in (0x2212, 0x2043):
+            v = "-"
+        elif kind == "Zs":
+            v = " "
+        elif kind == "Nd":
+            v = str(unicodedata.decimal(c))
+        elif 0xFF01 <= o <= 0xFF5E:
+            v = chr(o - 0xFEE0)
+        else:
+            v = {0x2028: "\n", 0x2029: "\n", 0x2024: "."}.get(o, c)
+        self[o] = v
+        return v
+
+
+_SIGNS = _Signs()
+
+
+def _plain(text) -> str:
+    return text if text.isascii() else text.translate(_SIGNS)
+
+
+class _Cuts:
+    """The replacements made in the plain copy of a text, by their place in the text itself."""
+    def __init__(self, text):
+        self.text, self.made = text, []
+        self.at = [i for i, c in enumerate(text) if _SIGNS[ord(c)]]         # the place of each sign of the copy
+
+    def put(self, text, spans):
+        """`text`, the copy as it is now, with [(start, end, mark)] replaced"""
+        out, at, pos = [], [], 0
+        for a, b, mark in spans:
+            self.made.append((self.at[a], self.at[b - 1] + 1, mark))
+            out += [text[pos:a], mark]
+            at += self.at[pos:a] + [self.at[a]] * len(mark)
+            pos = b
+        self.at = at + self.at[pos:]
+        return "".join(out) + text[pos:]
+
+    def sub(self, rx, new, text):
+        """rx.sub(new, text), where new() puts at most one mark in place of a part of the match"""
+        spans = []
+        for m in rx.finditer(text):
+            old, got = m[0], new(m)
+            if got != old:
+                a = next(i for i, (x, y) in enumerate(zip(old, got)) if x != y)
+                z = next(i for i, (x, y) in enumerate(zip(reversed(old), reversed(got))) if x != y)
+                spans.append((m.start() + a, m.end() - z, got[a:len(got) - z]))
+        return self.put(text, spans) if spans else text
+
+    def result(self):
+        out, pos = [], 0
+        for a, b, mark in sorted(self.made):
+            out += [self.text[pos:a], mark]
+            pos = b
+        return "".join(out) + self.text[pos:]
+
+
+def _on_plain(text, work):
+    """work(copy, cuts) on the plain copy of the text, and what it replaced there replaced in the text itself"""
+    plain = _plain(text)
+    if plain == text:
+        return work(text, None)
+    if work(plain, None) == plain:
+        return text
+    cuts = _Cuts(text)
+    work(plain, cuts)
+    return cuts.result()
+
+
 def again(text, seen):
     """`text` with what mask() hid in the same record hidden everywhere else in it, a long number also where it is
     written with other spaces or dashes. `seen` is what mask() filled:
     {"hid": {value: kind}, "ok": the values it left readable, "sure": those hidden whatever else the record calls them}."""
+    return _on_plain(text, lambda t, cuts: _again(t, seen, cuts)) if text else text
+
+
+def _again(text, seen, cuts):
     def bare(v):
         return re.sub(r"[\W_]", "", v).lower()
+    swap = cuts.sub if cuts else lambda rx, new, t: rx.sub(new, t)
     ok, sure, squeezed = {bare(v) for v in seen["ok"]}, {bare(v) for v in seen.get("sure", ())}, bare(text)
     for v, kind in seen["hid"].items():
         plain = bare(v)
@@ -302,15 +495,111 @@ def again(text, seen):
             if re.fullmatch(r"(?:[0-2]?\d|3[01])([ .\-])(?:[0-2]?\d|3[01])\1(?:19|20)\d\d", m[0]) or (kind.startswith("bank") and _OWNER.search(m.string[max(0, m.start() - 70):m.start()])):
                 return m[0]                             # a day, a member's number
             return "«hidden: %s»" % kind
-        text = re.sub(what, hide, text, flags=re.I)
+        text = swap(re.compile(what, re.I), hide, text)
+        if long and kind in _NUMBERS:                   # inside a long line of digits, as on a payment slip
+            text = swap(re.compile(r"(?<!\d)\d{%d,}(?!\d)" % LINE), lambda m, kind=kind, plain=plain: "«hidden: %s»" % kind if plain in m[0] else m[0], text)
     return text
 
 
 # Changes with the rules: text hidden by older rules can be told from text hidden by these.
-READABLE = 3                        # raise it when _readable() or again() changes what they decide
+READABLE = 9                        # raise it when _readable() or again() changes what they decide
 VERSION = hashlib.sha256("\n".join([r.pattern for _k, r, _g in RULES]
-                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _NEAR, _TIGHT, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _DRIVER, _OWNER)]
+                                   + [r.pattern for r in (_BANK, _ROW, _PAYCARD, _OTHER, _UNIT, _HOME, _CHEQUE, _SLIP, _PARCEL, _LAND, _NEAR, _TIGHT, _NEVER, _LOGIN, _DOOR, _TRAVEL, _PLAINCODE, _TRADE, _BOARD, _CALIFORNIA, _BUILDS, _SELLS, _INSURES, _PERSON, _DRIVER, _OWNER, _TAXES, _NO_TAXID)]
                                    + [str(READABLE)]).encode()).hexdigest()[:12]
+
+
+# ---- numbers the owner named: hidden wherever they stand, with or without a label
+_known = None                       # (key, {fingerprint: kind}, lengths, stamp)
+_PART = re.compile(r"\d+|[A-Za-z]+")
+_BETWEEN = re.compile(_GAP)
+_APART = re.compile(r"[\W_]{0,5}")   # between the digits of a long one, for example in the boxes of a form
+SHORTEST = 7                        # a shorter number stands in too many places by chance
+
+
+def bare_number(v) -> str:
+    """A number as it is compared: without spaces and signs, letters in capitals."""
+    return re.sub(r"[\W_]", "", _plain(str(v))).upper()
+
+
+def fingerprint(number, key: bytes) -> str:
+    """How a known number is written down: its length and a keyed hash. The length says which pieces of a text to try."""
+    n = bare_number(number)
+    return "%d:%s" % (len(n), hmac.digest(key, n.encode(), "sha256").hex())
+
+
+def use_known(key=None, numbers=None) -> None:
+    """Hide these numbers from now on: {fingerprint: kind}. Nothing, or an empty list, turns it off."""
+    global _known
+    if not key or not numbers:
+        _known = None
+        return
+    stamp = hashlib.sha256(repr(sorted(numbers.items())).encode()).hexdigest()[:12]
+    _known = key, dict(numbers), frozenset(int(k.split(":", 1)[0]) for k in numbers), stamp
+
+
+def version() -> str:
+    """VERSION, and what the owner added: numbers to hide, companies to know. Text masked under another version is read again."""
+    return VERSION + ("+" + _known[3] if _known else "") + ("~" + _mine[1] if _mine else "")
+
+
+def _known_spans(text, known):
+    """[(start, end, kind)] of every known number in the text, in order. One of 9 digits or more is found wherever its digits
+    follow each other, also inside a longer run, and the whole run is then taken. A shorter one, or one with letters, is found only
+    where it stands by itself, may be glued to a word, or has zeros before it: inside longer numbers it would turn up by chance."""
+    key, numbers, sizes, _stamp = known
+    parts, most, spans = list(_PART.finditer(text)), max(sizes), []
+
+    def kind_of(s):
+        return numbers.get("%d:%s" % (len(s), hmac.digest(key, s.encode(), "sha256").hex())) if len(s) in sizes else None
+    for i, first in enumerate(parts):
+        if first[0].isdigit() or len(first[0]) <= 4:         # letters only as they start a number: "D1234567"
+            s, end, lines = "", first.start(), False
+            for m in parts[i:i + most]:
+                gap = text[end:m.start()]
+                if s and not _BETWEEN.fullmatch(gap):
+                    break
+                lines = lines or (bool(s) and "\n" in gap)
+                s, end = s + m[0].upper(), m.end()
+                zeros = len(first[0]) - len(first[0].lstrip("0")) if first[0][0] == "0" else 0      # "000123456789"
+                if len(s) - zeros > most:
+                    break
+                for skip in {0, zeros}:
+                    if len(s) - skip >= 9 and s.isdigit():               # found below
+                        continue
+                    kind = kind_of(s[skip:])
+                    if kind and not (lines and len(s) - skip < 9):       # short ones on two lines are two numbers
+                        spans.append((first.start() + skip, end, kind))
+    long, digits, owner = sorted(n for n in sizes if n >= 9), [], []
+
+    def look():
+        """the digits collected so far, tried in every window"""
+        run = "".join(digits)
+        for n in long:
+            for k in range(len(run) - n + 1):
+                kind = numbers.get("%d:%s" % (n, hmac.digest(key, run[k:k + n].encode(), "sha256").hex()))
+                if kind:
+                    spans.append((owner[k][0], owner[k + n - 1][1], kind))
+    for m in parts if long else ():
+        if m[0].isdigit() and digits and not _APART.fullmatch(text[owner[-1][1]:m.start()]) or not m[0].isdigit() and digits:
+            look()
+            digits, owner = [], []
+        if m[0].isdigit():
+            digits.append(m[0])
+            owner += [m.span()] * len(m[0])
+    look()
+    out = []
+    for a, b, kind in sorted(spans):
+        if out and a < out[-1][1]:
+            out[-1] = out[-1][0], max(b, out[-1][1]), out[-1][2]
+        else:
+            out.append((a, b, kind))
+    return out
+
+
+def known_kinds(text) -> set:
+    """The kinds of the known numbers that show in a text, for a check of what Chronicle gives out."""
+    known = _known                          # read once: another thread may take the list away
+    return {kind for _a, _b, kind in _known_spans(_plain(text), known)} if known and text else set()
 
 
 def _luhn(d):
@@ -344,11 +633,22 @@ def mask(text, hits=None, about="", seen=None):
     if not text or len(text) < 4:                # the shortest code there is a rule for: "123#"
         return text
     seen = {"hid": {}, "ok": set(), "sure": set()} if seen is None else seen
+    about = _plain(about)
+    return _on_plain(text, lambda t, cuts: _mask(t, hits if cuts or t is text else None, about, seen, cuts))       # counted once
+
+
+def _mask(text, hits, about, seen, cuts):
+    swap = cuts.sub if cuts else lambda rx, new, t: rx.sub(new, t)
 
     def note(kind):
         if hits is not None:
             hits[kind] = hits.get(kind, 0) + 1
         return "«hidden: %s»" % kind
+
+    known = _known
+    if known:                               # first, so that no rule hides a part of one and leaves the rest
+        spans = [(a, b, note(kind)) for a, b, kind in _known_spans(text, known)]
+        text = (cuts or _Cuts(text)).put(text, spans) if spans else text
 
     for _ in range(60):                     # again until nothing changes: a label can have several codes after it
         before = text
@@ -358,6 +658,8 @@ def mask(text, hits=None, about="", seen=None):
                 if "«" in v or (kind.startswith("bank") and group == 0 and not _is_iban(v)):
                     return m.group(0)
                 a, b = m.span(group)
+                if m.re is _DASHED and not _taxes(m.string, a, b, about) or m.re is _MISREAD and (sum(c.isdigit() for c in v) < 7 or _LETTER_DAY.match(v)):
+                    return m.group(0)
                 if text.rfind("«hidden: ", max(0, m.start() - 45), m.start()) > text.rfind("»", 0, m.start()):   # the word "code" in our own mark is no label
                     return m.group(0)
                 if _readable(kind, m.re, m.string, a, b, about):
@@ -368,7 +670,7 @@ def mask(text, hits=None, about="", seen=None):
                 if _sure(kind, m.string, a, b, about):
                     seen.setdefault("sure", set()).add(v)
                 return m.group(0)[:a - m.start()] + note(kind) + m.group(0)[b - m.start():]
-            text = rx.sub(sub, text)
+            text = swap(rx, sub, text)
         if text == before:
             break
 
@@ -379,8 +681,70 @@ def mask(text, hits=None, about="", seen=None):
         seen["hid"][v] = "card number"
         seen.setdefault("sure", set()).add(v)
         return note("card number")
-    text = _CARD.sub(card, text)
-    return again(text, seen) if seen["hid"] else text
+    text = swap(_CARD, card, text)
+    return _again(text, seen, cuts) if seen["hid"] else text
+
+
+def _repeated(a, b) -> int:
+    """How much of the end of piece `a` the next piece `b` says again."""
+    return next((k for k in range(min(len(a), len(b), 1000), 19, -1) if a.endswith(b[:k])), 0)
+
+
+def _across(a, b, same, seen):
+    """[(start, end, kind)] of the numbers that the cut between two neighbouring pieces went through, in a + b[same:]."""
+    rest = max(0, len(a) - same - 200)
+    whole, cut = a[rest:] + b[same:same + 200], len(a) - rest
+    text, at, known = _plain(whole), _Cuts(whole).at, _known
+    spans = _known_spans(text, known) if known else []
+    for v, kind in seen["hid"].items():
+        if kind in _NUMBERS and len(bare_number(v)) >= 7:
+            spans += [(m.start(), m.end(), kind) for m in re.finditer(r"(?<!\d)%s(?!\d)" % _GAP.join(bare_number(v)), text, re.I)]
+    spans = [(at[x], at[y - 1] + 1, kind) for x, y, kind in spans]
+    return [(rest + x, rest + y, kind) for x, y, kind in spans if x < cut and y > cut - same]
+
+
+def _without(text, spans):
+    """`text` with a mark in place of every (start, end, mark), of which some may touch"""
+    out, pos, last = [], 0, None
+    for x, y, mark in sorted(spans):
+        x, y = max(x, 0), min(y, len(text))
+        if x >= y or y <= pos:
+            continue
+        out += [text[pos:x], mark] if last is None or x > pos else []
+        pos, last = y, mark
+    return "".join(out) + text[pos:]
+
+
+def mask_parts(parts, about=""):
+    """The pieces of one long text, each masked by itself, for a store that hands a file over in pieces. What the whole
+    text labels in one piece is hidden in all of them, also where the cut fell between a label and its number or went
+    through the number. Pieces next to each other may repeat some text."""
+    parts = [p or "" for p in parts]
+    same = [_repeated(a, b) for a, b in zip(parts, parts[1:])]
+    seen, about = {"hid": {}, "ok": set(), "sure": set()}, _plain(about)
+    mask("\n".join(parts), about=about, seen=seen)
+    whole = "".join(p[k:] for p, k in zip(parts, [0, *same]))
+    cuts, starts = _Cuts(whole), []
+    _mask(_plain(whole), None, about, seen, cuts)
+    for p, k in zip(parts, [0, *same]):
+        starts.append((starts[-1][1] if starts else 0) - k)
+        starts[-1] = starts[-1], starts[-1] + len(p)
+    # a secret that stands in several pieces is taken out of each of them; one inside a piece is found there again
+    cut = [[] for _ in parts]
+    for x, y, mark in cuts.made:
+        at = [i for i, (a, b) in enumerate(starts) if x < b and y > a]
+        if not any(a <= x and y <= b for a, b in (starts[i] for i in at)):
+            for i in at:
+                cut[i].append((x - starts[i][0], y - starts[i][0], mark))
+    for i, k in enumerate(same):
+        a, b = parts[i], parts[i + 1]
+        # a few signs that are the same may be repeated text or chance: a number is looked for both ways
+        for n in {k, *(n for n in range(1, min(len(a), len(b), 19) + 1) if a.endswith(b[:n]))}:
+            for x, y, kind in _across(a, b, n, seen):
+                mark = "«hidden: %s»" % kind
+                cut[i].append((x, y, mark))
+                cut[i + 1].append((x - len(a) + n, y - len(a) + n, mark))
+    return [again(mask(_without(p, spans), about=about), seen) for p, spans in zip(parts, cut)]
 
 
 def _record(o):

@@ -102,14 +102,14 @@ class TestNewRulesReachOldText(unittest.TestCase):
             for _ in range(2):
                 sync.one_source(c, index, hosted, spec)
             before = dict(c.execute("SELECT rid, hash FROM docs"))
-            was = sync.MASK_VERSION
+            was = sync.mask_version
             try:
-                sync.MASK_VERSION = connectors.MASK_VERSION = "other rules"
+                sync.mask_version = connectors.mask_version = lambda: "other rules"
                 sync.one_source(c, index, hosted, spec)
                 sync.one_source(c, index, hosted, spec)
                 after = dict(c.execute("SELECT rid, hash FROM docs"))
             finally:
-                sync.MASK_VERSION = connectors.MASK_VERSION = was
+                sync.mask_version = connectors.mask_version = was
                 c.close()
             self.assertEqual(source.asked, [None, "b", None, "b"])
             self.assertEqual(set(before), {"a", "b"})
