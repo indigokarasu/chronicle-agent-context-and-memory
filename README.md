@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.jpg" width="100%" alt="Chronicle — durable memory moving through an indigo and magenta archive">
+  <img src="./assets/readme/hero.png" width="100%" alt="Chronicle: a row of five pillars, one lifted and glowing pink and blue">
 </p>
 
 # Chronicle
