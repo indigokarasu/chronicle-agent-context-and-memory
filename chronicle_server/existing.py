@@ -144,7 +144,8 @@ def embeddings_for(vectors: dict, base_url=None, probe=None) -> tuple:
     note = " %s made by another model, and will be made again with this one over time." % count(others, "more was", "more were") if others else ""
     if model in emb._HASHING_NAMES:
         return {"model": "hashing", "dimensions": size}, "Its embeddings (%d) are Chronicle's own, made from the words. They stay.%s" % (n, note)
-    out = {"model": model, "dimensions": size, "task_prefixes": marked}
+    own = next((w for w in emb.TASK_WORDS if w != "nomic" and w in model), True)        # a model with words of its own
+    out = {"model": model, "dimensions": size, "task_prefixes": marked and own}
     probe, other = probe or emb.default_probe(), False
     for url in emb._permitted_urls(base_url):
         try:
@@ -156,7 +157,7 @@ def embeddings_for(vectors: dict, base_url=None, probe=None) -> tuple:
             if emb.canonical_model_id(name) != model:
                 continue
             try:
-                e = probe.make(url, name, size, task_prefixes=marked)
+                e = probe.make(url, name, size, task_prefixes=out["task_prefixes"])
                 fits = probe.healthcheck(e) and e.dimensions == size
             except Exception:
                 continue

@@ -13,6 +13,9 @@ import os
 import re
 from pathlib import Path
 
+from engine.connectors import TREATMENT
+from engine.mask import KINDS
+
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 RESERVED = {"default", "system", "memory", "_sources"}
 PIECES = 48                          # passages kept of one record, unless its source says otherwise
@@ -30,23 +33,29 @@ DEFAULTS = {
     # Local companies, so that an account number is shown or hidden rightly: "customer" for a water company or a homeowners'
     # association (its numbers stay readable), "bank" for a bank that Chronicle doesn't know.
     "companies": {"customer": [], "bank": []},
+    "readable": [],                 # kinds of numbers that stay readable although they are private: "passport"
     "maintenance": True,            # off when Hermes runs on the same store and does its upkeep
     "log": {"calls": True, "arguments": True, "writes": False},
 }
 
 # The ranking's numbers. They were tuned on one person's 54 questions about their own
 # records, with nomic-embed-text vectors, so take them as a start: write questions of your
-# own and let `score` show whether a change helps. A model whose cosines run higher or
-# lower needs its own close_meaning.
+# own and let `score` show whether a change helps. The cosines of another model run higher or
+# lower: `scale` and `shift` put them on nomic's scale (cosine * scale + shift), so that the other
+# numbers still mean the same. `close_memory` is the line from which a saved memory counts as close
+# by meaning alone, when it should not be close_meaning.
 RECALL = {
     "words": 0.20, "title": 0.06, "recent": 0.10, "demote": 0.04,
     "close_meaning": 0.74, "close_words": 0.55, "close_floor": 0.55, "close_words_only": 0.75,
+    "scale": 1.0, "shift": 0.0, "close_memory": None,
     "per_source": 40, "word_rows": 150, "common": 0.12, "text_chars": 900,
     # saved text that is machine output rather than something a person or an agent stated
     "skip": r"^\s*(\[(?:system|important|continuing)\b|\{\s*\"|<untrusted)",
 }
 
-SHARED = {"name", "cards", "demote", "min_keep", "one_per_title", "passages", "stale_days"}
+# What a source does when neither config.json nor its connector says anything. A table with a date column goes by date.
+USUAL = {"by_date": False, "cards": False, "demote": None, "min_keep": 0.9, "one_per_title": False, "passages": PIECES, "stale_days": 0}
+SHARED = {"name", "enabled", *USUAL}
 CONNECTOR = SHARED | {"connector", "options", "propose", "actions"}
 TABLE = SHARED | {"path", "table", "type", "id_column", "title_column", "columns", "date_column",
                   "created_column", "link_column", "text", "exclude"}
@@ -85,8 +94,16 @@ class Settings:
         for k, v in self.data["companies"].items():
             if not isinstance(v, list) or not all(isinstance(x, str) and len(re.sub(r"\W", "", x)) >= 3 for x in v):
                 raise SettingsError("companies.%s is a list of names of at least 3 letters" % k)
+        shown = self.data["readable"]
+        if not isinstance(shown, list) or not all(isinstance(x, str) and x in KINDS for x in shown):
+            raise SettingsError("readable is a list of kinds of numbers to show (known: %s)" % ", ".join(KINDS))
         _unknown(self.data["recall"], RECALL, "recall")
         self.recall = {**RECALL, **self.data["recall"]}
+        for k, v in self.recall.items():
+            if k != "skip" and (isinstance(v, bool) or not isinstance(v, (int, float))) and not (k == "close_memory" and v is None):
+                raise SettingsError("recall.%s is a number" % k)
+        if self.recall["scale"] <= 0:
+            raise SettingsError("recall.scale is more than 0")
         try:
             re.compile(self.recall["skip"])
         except re.error as e:
@@ -96,8 +113,10 @@ class Settings:
         for k, use in (("principals", "clients.json"), ("federation", "sources"), ("mentions", "sources"), ("db_path", "db")):
             if k in self.data["engine"]:
                 raise SettingsError("engine.%s is set by the server; use %s instead" % (k, use))
-        self.sources = [self._source(s, i) for i, s in enumerate(self.data["sources"])]
-        names = [s["name"] for s in self.sources]
+        every = [self._source(s, i) for i, s in enumerate(self.data["sources"])]
+        self.sources = [s for s in every if s["enabled"]]
+        self.off = [s["name"] for s in every if not s["enabled"]]       # `source off`: known by name, and not read
+        names = [s["name"] for s in every]
         if len(set(names)) != len(names):
             raise SettingsError("two sources have the same name")
 
@@ -136,18 +155,17 @@ class Settings:
             raise SettingsError("%s must be an object" % where)
         if not NAME.match(str(s.get("name") or "")) or s["name"] in RESERVED:
             raise SettingsError("%s: %r cannot be used as a name" % (where, s.get("name")))
-        d = s.get("stale_days", 0)
-        if isinstance(d, bool) or not isinstance(d, (int, float)) or d < 0:
-            raise SettingsError("%s: stale_days is a number of days, or 0 for never" % where)
-        n = s.get("passages", PIECES)
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 1000:
-            raise SettingsError("%s: passages is how many passages to keep of one record, 1 to 1000" % where)
+        for k in ("by_date", "passages", "stale_days"):
+            if k in s and not TREATMENT[k][0](s[k]):
+                raise SettingsError("%s: %s is %s" % (where, k, TREATMENT[k][1]))
+        if not isinstance(s.get("enabled", True), bool):
+            raise SettingsError("%s: enabled is true or false" % where)
         is_connector = "connector" in s
         _unknown(s, CONNECTOR if is_connector else TABLE, where)
         for k in ("connector",) if is_connector else ("path", "table", "id_column", "columns"):
             if not s.get(k):
                 raise SettingsError("%s needs %s" % (where, k))
-        out = {"cards": False, "demote": None, "min_keep": 0.9, "one_per_title": False, "passages": PIECES, "stale_days": 0, **s}
+        out = {**USUAL, "enabled": True, **s}
         if is_connector:
             out = {"options": {}, "propose": False, "actions": [], **out}
             out["connector"] = str(self.path(s["connector"]))
@@ -159,6 +177,9 @@ class Settings:
             if not isinstance(s["columns"], list) or not all(isinstance(c, str) and c for c in s["columns"]):
                 raise SettingsError("%s: columns must be a list of column names" % where)
             out["path"] = str(self.path(s["path"]))
+            out["by_date"] = s.get("by_date", bool(out["date_column"]))
+            if out["by_date"] and not out["date_column"]:
+                raise SettingsError("%s: by_date needs a date_column" % where)
             t = out["text"]
             if t and not isinstance(t, str):
                 keys = ("path", "table", "key_column", "join_column", "text_column")
@@ -177,6 +198,11 @@ class Settings:
             except re.error as e:
                 raise SettingsError("%s.demote is not a valid pattern: %s" % (where, e))
         return out
+
+    def suggested(self, name, suggest) -> None:
+        """What a source's connector suggests, where config.json says nothing. The file always wins."""
+        said = next(s for s in self.data["sources"] if s["name"] == name)
+        next(s for s in self.sources if s["name"] == name).update({k: v for k, v in suggest.items() if k in USUAL and k not in said})
 
     def engine_config(self) -> dict:
         """The engine's config. The jobs that belong to a Hermes install are off unless the file turns them on."""

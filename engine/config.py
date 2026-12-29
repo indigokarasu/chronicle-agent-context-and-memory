@@ -429,7 +429,8 @@ DEFAULTS: dict[str, Any] = {
     # length (§27; the nemotron->nomic 2048-token overflow incident).
     # task_prefixes: "auto" (default: enabled iff model name contains "nomic") |
     # true (always prepend "search_query: " to queries, "search_document: " to
-    # documents) | false (never prepend). Hashing mode never prefixes. Nomic-
+    # documents) | false (never prepend) | "embeddinggemma" (always prepend the
+    # words that EmbeddingGemma wants). Hashing mode never prefixes. Nomic-
     # embed-text is an asymmetric model trained on task prefixes; prepending
     # improves both query and document embeddings (E1).
     # doc2query (E2, §24.4): at write time, generate the questions an item can
