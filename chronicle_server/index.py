@@ -26,6 +26,7 @@ PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS docs(n INTEGER PRIMARY KEY, source TEXT, rid TEXT, passage INTEGER, type TEXT, day TEXT,
   title TEXT, body TEXT, grp TEXT, link TEXT, ref TEXT, hash TEXT, model TEXT, vec BLOB);
 CREATE INDEX IF NOT EXISTS docs_rid ON docs(source, rid);
+CREATE INDEX IF NOT EXISTS docs_day ON docs(source, day);
 CREATE INDEX IF NOT EXISTS docs_todo ON docs(n) WHERE vec IS NULL;
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='docs', content_rowid='n',
   tokenize='porter unicode61 remove_diacritics 2');
@@ -73,10 +74,15 @@ class Index:
     def state(c) -> dict:
         return dict(c.execute("SELECT k, v FROM state"))
 
+    @staticmethod
+    def stamp(c) -> tuple:
+        """The same for as long as the rows are the same."""
+        s = dict(c.execute("SELECT k, v FROM state WHERE k IN ('generation', 'made')"))
+        return s.get("made"), s.get("generation", "0")           # an index built anew counts from 1 again
+
     def loaded(self, c, tag=None) -> dict:
         """What ranking needs of every row: its number, source, and vector of the current model."""
-        s = dict(c.execute("SELECT k, v FROM state WHERE k IN ('generation', 'made')"))
-        key = (s.get("made"), s.get("generation", "0"), tag)     # an index built anew counts from 1 again
+        key = (*self.stamp(c), tag)
         with self.lock:
             if self.cached and self.cached["key"] == key:
                 return self.cached
@@ -134,5 +140,9 @@ class Index:
              for i, p in enumerate(pieces)])
 
 
-def embed_text(title, body) -> str:
+def embed_text(title, body, model=None) -> str:
+    """What the embedding model reads of a row. `model` is given when its own words are in use (embeddings.task_prefixes):
+    EmbeddingGemma has a place for the title."""
+    if str(model or "").startswith("embeddinggemma"):
+        return ("title: %s | text: %s" % (str(title or "").strip() or "none", body or ""))[:PIECE + 460]
     return ("%s\n%s" % (title, body) if title else body or "").strip()[:PIECE + 400] or "(empty)"

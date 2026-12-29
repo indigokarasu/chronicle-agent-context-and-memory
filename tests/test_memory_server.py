@@ -7,7 +7,9 @@ import io
 import json
 import logging
 import os
+import random
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -382,6 +384,37 @@ class TestHide(Base):
             self.assertEqual(len(self.run_as(m, "phone", "connector_read", connector="letters", method="changes")["records"]), 2)
             self.assertIn("12 march", self.said(m, "desk", "memory_search", {"query": "boiler"}))      # nobody else's rule
 
+    def test_long_words_and_ids_hide_the_same_records_as_reading_everything_would(self):
+        """The rule takes a shortcut for long words. It must find neither more nor less than the plain way of looking."""
+        def slowly(words, texts):
+            return any(clients.plain(w) in clients.plain(t) for w in words for t in texts)
+        r = random.Random(5)
+        ids = ["".join(r.choice("abcXYZ0123456789-_") for _ in range(r.choice((11, 12, 13, 20, 33)))) for _ in range(40)]
+        bits = ids + ["salary", "pay", "two words", "Kiln\u00a0Room 4", "\u0130stanbul-Road-1234", "STRASSE-stra\u00dfe-99", "a" * 12, "x" * 11, "(", "0123456789012345"]
+        seen = {True: 0, False: 0}
+        for _ in range(6000):
+            words = r.sample(bits, r.randint(1, 6))
+            texts = ["".join(r.choice((r.choice(bits), r.choice(ids)[r.randint(0, 5):], " ", "\n", "\t ", "/", "https://example.com/d/", "tea", "\u2003")) for _ in range(r.randint(0, 9)))
+                     for _ in range(5)] + r.choice(([], [None]))
+            rule = clients.hidden({"hide": {"drive": words[:3], "*": words[3:] or words}}, "drive")
+            got = rule(*texts)
+            self.assertEqual(got, slowly(words, texts), (words, texts))
+            seen[got] += 1
+        self.assertGreater(min(seen.values()), 500)
+
+    def test_a_hidden_id_hides_the_record_and_what_names_it(self):
+        one, two = "1AbCdEfGh-2345_kLmNoP", "1ZyXwVuTs-9876_kLmNoP"
+        with sqlite3.connect(self.letters) as c:
+            c.execute("CREATE TABLE files(id TEXT, name TEXT, note TEXT)")
+            c.executemany("INSERT INTO files VALUES(?,?,?)", [(one, "Cello lesson plan", "first the bow"), (two, "Cello hire", "till June"),
+                                                              ("3", "Cello links", "see https://example.com/d/%s/edit" % one)])
+        c.close()
+        self.config["sources"].append({"name": "files", "path": "letters.db", "table": "files", "id_column": "id", "title_column": "name", "columns": ["note"]})
+        self.write(self.config)
+        m = self.memory()
+        self.set_client("phone", sources=["letters", "files"], hide={"files": [one]})
+        self.assertEqual([x["title"] for x in self.run_as(m, "phone", "memory_search", query="cello")["memories"]], ["Cello hire"])
+
     def test_every_passage_of_a_long_record_goes(self):
         with sqlite3.connect(self.letters) as c:
             c.execute("INSERT INTO letters VALUES(9, 'Attic list', ?, '2026-02-05', 'home', NULL)",
@@ -391,6 +424,60 @@ class TestHide(Base):
         self.assertIn("cello", self.said(m, "phone", "memory_search", {"query": "cello window"}))
         self.set_client("phone", hide={"letters": ["zebra"]})
         self.assertEqual(self.run_as(m, "phone", "memory_search", query="cello window")["memories"], [])
+
+    def test_the_left_out_rows_are_found_once_and_again_after_a_change(self):
+        m = self.memory()
+        self.set_client("phone", hide={"letters": ["zebra"]})
+        find, ask = m.recall._find_gone, lambda who="phone": self.said(m, who, "memory_search", {"query": "kiln zebra"})
+        with mock.patch.object(m.recall, "_find_gone", side_effect=find) as found:
+            for _ in range(3):
+                self.assertIn("thursday", ask())
+            self.assertEqual(found.call_count, 1)
+            ask("desk")                                                 # a client without a rule needs none
+            self.assertEqual(found.call_count, 1)
+            with sqlite3.connect(self.letters) as c:                    # the record gets the word after the first search
+                c.execute("UPDATE letters SET note='The kiln is booked for Thursday, says the zebra' WHERE id=2")
+            c.close()
+            m.refresh()
+            self.assertNotIn("thursday", ask())
+            self.assertIn("thursday", ask("desk"))
+            self.assertEqual(found.call_count, 2)
+            self.set_client("phone", hide={"letters": ["bowls"]})       # another rule counts from the next request
+            self.assertIn("thursday", ask())
+            self.assertNotIn("blue bowls", self.said(m, "phone", "memory_search", {"query": "bowls"}))
+            self.set_client("phone", hide={"letters": ["zebra"]})
+            self.assertNotIn("thursday", ask())
+
+    def test_a_bookmark_does_not_name_a_hidden_record(self):
+        m = self.memory()
+
+        def page(who="phone", **a):
+            return self.run_as(m, who, "connector_read", connector="letters", method="changes", limit=1, **a)
+        self.set_client("phone", hide={"letters": ["pottery"]})
+        open_, seen, since = page("desk"), [], {}
+        self.assertEqual(open_["next"], "1")                            # a client without a rule gets the connector's own
+        first = page()
+        self.assertEqual((first["records"], first["next"]), ([], page()["next"]))
+        self.assertRegex(first["next"], r"\A[a-z]{20}\Z")
+        for _ in range(9):
+            r = page(**since)
+            seen += [x["id"] for x in r["records"]]
+            if not r["more"]:
+                break
+            since = {"since": r["next"]}
+        self.assertEqual(seen, ["3"])
+        self.assertIn("start again", page(since="1")["error"])          # nor can it try ids as a bookmark
+
+    def test_a_bookmark_outlives_the_rule_it_was_made_under(self):
+        m = self.memory()
+
+        def page(**a):
+            return self.run_as(m, "phone", "connector_read", connector="letters", method="changes", limit=1, **a)
+        self.set_client("phone", hide={"letters": ["pottery"]})
+        word = page()["next"]
+        self.set_client("phone", hide={})
+        self.assertRegex(word, r"\A[a-z]{20}\Z")
+        self.assertEqual(page(since=word), page(since="1"))
 
     def test_a_persons_card_and_the_facts_a_source_proposes(self):
         m = self.memory()
@@ -475,6 +562,53 @@ class TestSearch(Base):
         self.assertEqual((r[0]["source"], r[0]["card"], r[0]["id"]), ("people", True, "p1"))
         self.assertIn("cello", json.dumps(r[1:]))
         self.assertEqual(self.run_as(m, "desk", "memory_about", name="???")["results"], [])
+
+    def test_it_does_not_claim_to_search_by_meaning_without_numpy(self):
+        m = self.memory(refresh=False)
+        self.assertEqual(m.meaning(), "offline_hashing")
+        with mock.patch.object(type(m.core), "embedding_status", return_value={"mode": "local_model", "model": "made-up"}):
+            with mock.patch("chronicle_server.memory.np", object()):
+                self.assertEqual(m.meaning(), "ok")
+            with mock.patch("chronicle_server.memory.np", None):
+                self.assertIn("numpy is missing", m.meaning())
+
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_the_scale_of_another_model(self):
+        """Another model's cosines, brought back to the usual scale, give the usual results."""
+        class Other(Meaning):                                   # each cosine x of the first model is 0.5 + x / 2 here
+            def embed(self, text):
+                return [*(x * 0.5 ** 0.5 for x in super().embed(text)), 0.5 ** 0.5]
+            embed_query = embed_document = embed
+
+        def look(model, **numbers):
+            self.write({**self.config, "recall": numbers})
+            m = self.memory(refresh=False)
+            m.core.embedder = m.core.reducer.embedder = m.recall.embedder = model()
+            m.refresh()
+            self.run_as(m, "desk", "memory_save", text="Ceramics go on the top shelf")
+            return [[(x["text"], x["score"], x["close"]) for x in self.run_as(m, "desk", "memory_search", query=q)["memories"]]
+                    for q in ("crockery", "when is the radiator done", "zebra")]
+        usual = look(Meaning)
+        self.assertEqual(look(Meaning, scale=1.0, shift=0.0), usual)
+        self.assertNotEqual(look(Other), usual)
+        self.assertEqual(look(Other, scale=2.0, shift=-1.0), usual)
+        self.assertEqual(look(Meaning, close_memory=0.74), usual)
+        self.assertTrue(any(c for r in usual for _t, _s, c in r))
+
+    @unittest.skipUnless(numpy, "numpy is not installed: search goes by words only")
+    def test_a_title_goes_where_the_model_wants_it(self):
+        read = []
+
+        class Kept(Meaning):
+            def embed_batch(self, texts, chunk=16):
+                read.extend(texts)
+                return super().embed_batch(texts, chunk)
+        for words, one in ((None, "Boiler service\n"), ("nomic", "Boiler service\n"), ("embeddinggemma", "title: Boiler service | text: ")):
+            m, read[:] = self.memory(refresh=False), []
+            m.core.embedder = Kept()
+            m.core.embedder.model, m.core.embedder.task_words = "fake-%s" % words, words
+            m.refresh()
+            self.assertTrue(any(t.startswith(one) for t in read), (words, read))
 
     def test_before_the_first_refresh_and_without_sources(self):
         self.write({**self.config, "sources": []})
@@ -756,7 +890,8 @@ class TestSettings(Base):
         table = self.config["sources"][0]
         for bad, words in (({"colour": 1}, "unknown key colour"), ({"engine": {"principals": {}}}, "clients.json"),
                            ({"engine": {"db_path": "x"}}, "use db"), ({"recall": {"wrods": 1}}, "wrods"),
-                           ({"recall": {"skip": "("}}, "valid pattern"), ({"refresh_minutes": -1}, "refresh_minutes"),
+                           ({"recall": {"skip": "("}}, "valid pattern"),
+                           ({"recall": {"scale": "1.2"}}, "scale is a number"), ({"recall": {"scale": 0}}, "more than 0"), ({"recall": {"shift": None}}, "shift is a number"), ({"refresh_minutes": -1}, "refresh_minutes"),
                            ({"sources": [{**table, "tabel": 1}]}, "tabel"), ({"sources": [{"name": "x"}]}, "needs path"),
                            ({"sources": [table, table]}, "same name"), ({"sources": [{**table, "name": "memory"}]}, "cannot be used"),
                            ({"sources": [{**table, "text": {"path": "x"}}]}, "text needs"), ({"listen": {"prot": 1}}, "prot"),
@@ -764,6 +899,18 @@ class TestSettings(Base):
                            ({"companies": {"customer": ["Example Water", "a."]}}, "companies.customer")):
             with self.assertRaisesRegex(SettingsError, words, msg=str(bad)):
                 Settings(self.home, bad)
+
+    def test_a_kind_to_show_reaches_the_masking(self):
+        from engine import mask
+        self.addCleanup(mask.use_readable)
+        self.assertEqual(Settings(self.home, self.config).data["readable"], [])
+        for wrong in ("passport", ["ssn"], [1]):
+            with self.assertRaisesRegex(SettingsError, "readable"):
+                Settings(self.home, {**self.config, "readable": wrong})
+        self.write({**self.config, "readable": ["passport"]})
+        self.memory()
+        self.assertEqual(mask.mask("Passport number: 123456789"), "Passport number: 123456789")
+        self.assertIn("«hidden", mask.mask("SSN 123-45-6789"))
 
     def test_local_companies_reach_the_masking(self):
         from engine import mask
@@ -1008,10 +1155,13 @@ class TestCommandLine(unittest.TestCase):
             self.assertIn("only when", text)
         self.assertEqual(len((self.home / "logs" / "calls.jsonl").read_text().splitlines()), 2)      # both from the first start
 
-    def test_what_it_prints_for_other_programs(self):
+    def keep_log_levels(self):
         for name in ("chronicle", "engine", "chronicle.config", "chronicle.server"):      # main() sets these for its own process
             log = logging.getLogger(name)
             self.addCleanup(log.setLevel, log.level)
+
+    def test_what_it_prints_for_other_programs(self):
+        self.keep_log_levels()
         with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
             base = ["--home", str(self.home)]
             for args in (["init"], ["client", "add", "desk"], ["connect", "desk"], ["connect", "desk", "--stdio"],
@@ -1024,6 +1174,31 @@ class TestCommandLine(unittest.TestCase):
         self.assertIn("Bearer YOUR_TOKEN", out)
         self.assertIn("ExecStart=", out)
         self.assertIn("<key>ProgramArguments</key>", out)
+
+    def test_what_it_prints_for_each_agent(self):
+        """The settings as the agents' own programs write or read them. Codex 0.180.0 and Gemini CLI 0.74.1 were tried."""
+        self.keep_log_levels()
+        def said(*args):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["--home", str(self.home), *args]), 0, args)
+            return out.getvalue()
+        said("init")
+        said("client", "add", "desk")
+        serve = ["serve", "--stdio", "--client", "desk"]
+        for agent, begin in (("claude", ["claude", "mcp", "add", "--transport", "stdio", "--scope", "user", "chronicle", "--"]),
+                             ("gemini", ["gemini", "mcp", "add", "--scope", "user", "chronicle"]), ("grok", ["grok", "mcp", "add", "chronicle", "--"])):
+            words = shlex.split(said("connect", "desk", "--stdio", "--format", agent))
+            self.assertEqual((words[:len(begin)], words[-4:]), (begin, serve))
+            words = shlex.split(said("connect", "desk", "--format", agent, "--url", "https://memory.example.com/mcp"))
+            self.assertEqual(words[-3:], ["https://memory.example.com/mcp", "--header", "Authorization: Bearer YOUR_TOKEN"])
+        try:
+            import tomllib
+        except ImportError:                                  # Python 3.10 and older
+            return
+        one = tomllib.loads(said("connect", "desk", "--stdio", "--format", "codex"))["mcp_servers"]["chronicle"]
+        self.assertEqual((sorted(one), one["args"][-4:]), (["args", "command"], serve))
+        one = tomllib.loads(said("connect", "desk", "--format", "codex"))["mcp_servers"]["chronicle"]
+        self.assertEqual(one, {"url": "http://127.0.0.1:8790/mcp", "http_headers": {"Authorization": "Bearer YOUR_TOKEN"}})
 
     def test_it_runs_as_a_module_too(self):
         r = subprocess.run([sys.executable, "-m", "chronicle_server", "--version"], cwd=str(ROOT), capture_output=True, text=True)

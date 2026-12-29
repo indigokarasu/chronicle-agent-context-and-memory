@@ -30,7 +30,7 @@ from . import credentials as _cred
 from . import speaker as _spk
 from .config import DEFAULTS, check_abstain_gate
 from . import embeddings as _embeddings
-from .embeddings import (CONTEXT_BUDGET, batch_cosine, budget_chars, cosine,
+from .embeddings import (CONTEXT_BUDGET, TASK_WORDS, batch_cosine, budget_chars, cosine,
                          estimate_tokens, unpack, wrong_dim_indices)
 from . import passages as _passages
 from .federated import FederatedChannel
@@ -5224,7 +5224,7 @@ class RetrievalEngine:
             return None
         prefix = ""
         if getattr(emb, "use_task_prefixes", False):
-            prefix = "search_query: " if as_query else "search_document: "
+            prefix = TASK_WORDS[getattr(emb, "task_words", "nomic")][0 if as_query else 1]
         try:
             vec = raw([prefix + (text or "")[:2000]], timeout)[0]
         except Exception as e:  # noqa: BLE001 -- no vector: the lexical rule alone

@@ -80,8 +80,20 @@ This prints the command that adds it to Claude Code. Run what it prints:
 python3 -m chronicle_server connect claude --stdio --format claude
 ```
 
-For Hermes, use `--format hermes` and put the text it prints into `config.yaml`. For any
-other agent, leave `--format` out: you get the JSON that most of them accept.
+Other agents have a format of their own. Put it after `--format`:
+
+| Agent | `--format` | What it prints |
+|---|---|---|
+| Claude Code | `claude` | a command to run |
+| Codex | `codex` | lines for `~/.codex/config.toml` |
+| Gemini CLI | `gemini` | a command to run |
+| Grok Build (formerly Cursor) | `grok` | a command to run |
+| Hermes | `hermes` | lines for `config.yaml` |
+| any other | leave it out | the JSON that most of them accept |
+
+The one for Grok Build follows its documentation and has not been tried. Its desktop app also takes the JSON, in
+`~/.cursor/mcp.json`. Gemini CLI starts no server in a folder that you haven't told it to trust; `gemini mcp list` says
+whether it is connected.
 
 ### On one computer, several agents: keep it running
 
@@ -161,8 +173,11 @@ Every tool also has a readable title, and says whether it only reads and whether
 something, so that an agent can ask you first.
 
 Under Hermes, the plugin records conversations by itself. Other agents have no such hook:
-they save only what they choose to save with `memory_remember`. Telling the agent in its
-instructions to search first and to save lasting facts helps.
+they save only what they choose to save with `memory_remember`.
+
+The server tells every agent to search by itself whenever the answer may depend on you, even if you don't mention
+the memory, and not to search for general knowledge. How well an agent keeps to that is up to the agent. If yours
+still waits to be asked, put the same sentence into its own instructions.
 
 ## Who may see what
 
@@ -200,6 +215,7 @@ A record is left out when its type, its title or its text contains one of the wo
 case. `"pay"` also hides `"payroll"` and `"Paypal"`, so choose words that fit. The record is gone
 from every tool: searches, answers, look-ups by name and direct reads. This client can't review
 facts proposed by that source, or act on it, because either could give a hidden record away.
+When it reads a source page by page, the bookmark for the next page works until the server restarts.
 
 Use `"memory"` as the source to hide saved memories by their words, and `"*"` for everything the
 client may read. A rule for one source doesn't cover a memory that somebody saved from it.
@@ -254,13 +270,46 @@ that you need, or shows the account number of a bank that it doesn't know, name 
 A name can also be the part of an email address after the @. When a bank and a customer name stand near the same number, the
 number is hidden. Restart the server afterwards. The next refresh reads your connected records again, once.
 
+### Keep passport numbers readable
+
+Chronicle hides a passport number, as it hides a Social Security number. If you want your agents to look yours up,
+for example to fill in a form for a trip, put this in `config.json`:
+
+```json
+"readable": ["passport"]
+```
+
+Every client that may read the record then sees the number. Everything else stays hidden, even beside the word
+"passport": Social Security, tax, driver's license, card and bank account numbers, and any number on your own list.
+`passport` is the only kind this setting knows. Restart the server afterwards. The next refresh reads your connected
+records again, once.
+
 ## Connect other data
 
 A source is a database or service you already have. The server reads it, indexes it for
 search and never changes it. There are two kinds.
 
 **A connector** is a small file that comes with the data's own project. Weave, Sands, Bower,
-Styx and Taste each have one ([Skills](skills.md)):
+Styx and Taste each have one ([Skills](skills.md)). Look at what it would read first. This writes nothing:
+
+```bash
+python3 -m chronicle_server source try people --connector /path/to/weave/scripts/weave_connector.py \
+  --options '{"db": "/path/to/weave.sqlite"}'
+```
+
+You see whether the store can be read, how many records it has, and the newest three. If that is what you want an agent
+to find, connect it:
+
+```bash
+python3 -m chronicle_server source add people --connector /path/to/weave/scripts/weave_connector.py \
+  --options '{"db": "/path/to/weave.sqlite"}' --client claude
+```
+
+`--client` names the agents that may read it. You can leave it out when there is only one. `source off people` takes it out of
+the search index at the next refresh and keeps its settings, and `source on people` brings it back. Start a running
+server again after each of these.
+
+The command writes this into `config.json`, where you can add more settings:
 
 ```json
 "sources": [
@@ -282,14 +331,17 @@ For a table you can also set `created_column`, `link_column`, `type`, `text` (on
 column, or `{path, table, key_column, join_column, text_column}` when the text is in another
 database) and `exclude` (`[{"column": "folder", "contains": "private"}]` leaves rows out).
 
-With a `date_column`, a question such as "What did I buy most recently?" gets the good matches from this
-table newest first. Other questions are ranked by match.
+Both kinds take the settings below. A connector can suggest some of them itself. What you write in `config.json` comes first.
 
-Both kinds take:
-
+- `by_date`: a question for the last of something gets the good matches newest first, and what lies ahead comes after
+  them. A question for the next of something ("When is my next dentist visit?", "What is coming up?") gets what lies ahead
+  soonest first. Other questions are ranked by match. It is on for a table with a `date_column`. Turn it off with
+  `"by_date": false`. Records of the same day are not sorted by their time.
 - `cards`: `memory_about` shows a record with that very name first.
 - `one_per_title`: records with the same title count as one result, as for replies to a mail.
-- `demote`: a pattern for records that should rank lower, such as newsletters.
+- `demote`: a pattern for records that should rank lower, such as newsletters. It is looked for in the title and the
+  first 600 characters. With `by_date`, such a record isn't shown as the last or the next one while another one
+  matches as well, unless you ask for it by name.
 - `passages`: how many passages of up to 900 characters to keep of one record, from 1 to 1000.
   It is 48 if you leave it out. Search does not find what comes after them. Raise it for a
   source with long files. More passages take more memory, and a refresh takes longer. After a
@@ -298,6 +350,7 @@ Both kinds take:
   that quietly stopped shows no other error.
 - `min_keep`: how much smaller a source may get before a refresh refuses it (0.9 means at
   least 90% of its records must still be there).
+- `enabled`: `false` turns the source off. `source off` and `source on` set it.
 
 A connector also takes `propose: true`, so it can suggest facts for review, and
 `actions: ["name"]`, which turns on single actions that change something. Both are off
@@ -339,13 +392,45 @@ answers, one per line, and measure before and after a change:
 python3 -m chronicle_server score questions.jsonl --client claude
 ```
 
+### Another model than nomic-embed-text
+
+Two things differ from model to model. Both are optional, and without them everything works as before.
+
+**The words in front of a text.** Many models were trained with fixed words in front of a question and of a document.
+Chronicle knows nomic's and uses them by itself. For Google's EmbeddingGemma, versions 1 and 2, name them in
+`engine.embeddings`. The title of a record then goes in its own place too:
+
+```json
+"engine": {"embeddings": {"model": "embeddinggemma", "task_prefixes": "embeddinggemma"}}
+```
+
+This makes every embedding again, so with many records it is best set before the first refresh.
+
+**The scale of the ranking.** Each model has its own numbers for "close". Put them on the scale of nomic's:
+
+| Under `recall` | Without it | What it does |
+|---|---|---|
+| `scale`, `shift` | 1 and 0 | a similarity counts as similarity * `scale` + `shift` |
+| `close_meaning` | 0.74 | from here on, meaning alone makes a result `close` |
+| `close_memory` | as `close_meaning` | the same, for saved memories only |
+
+To find `scale` and `shift`, take some questions with a right and a wrong record each, and compare the similarities that
+both models give. For EmbeddingGemma 2, one memory with 250,000 records ended up with this, and it is only a start for yours:
+
+```json
+"recall": {"scale": 1.236, "shift": -0.227, "close_meaning": 0.71, "close_memory": 0.82}
+```
+
+Then measure with `score`, as above.
+
 ## Check and look after it
 
 ```bash
 python3 -m chronicle_server check
 ```
 
-opens the store and every source and says what is wrong. The memories are in
+opens the store and every source and says what is wrong. A connector can also tell how complete its data is, such as
+`source      letters, 1204 records, from 2015-05-20, 3 cut, 12 without text`. The memories are in
 `chronicle.db`. To back them up while the server runs:
 
 ```bash

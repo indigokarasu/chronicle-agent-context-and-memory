@@ -146,6 +146,19 @@ def c_hide(a):
               "it was on the list already" if a.what == "add" else "it was not on the list"))
 
 
+def c_source(a):
+    from . import sources as src
+    if a.what in ("on", "off"):
+        lines = src.switch(a.home, a.name, a.what == "on")
+    elif a.what == "try":
+        lines = src.look(a.home, a.name, a.connector, a.options)
+    elif not a.connector:
+        raise SettingsError("source add needs --connector FILE. A table of a SQLite database goes into config.json: docs/server.md")
+    else:
+        lines = src.add(a.home, a.name, a.connector, a.options, names(a.client))
+    print("\n".join(lines))
+
+
 # -- running
 
 def open_memory(a):
@@ -221,6 +234,7 @@ def c_call(a):
 def c_check(a):
     """Opens everything the server would open, and says what is wrong."""
     from . import known as kn
+    from .sources import in_words
     mem, bad = open_memory(a), []
     try:
         try:
@@ -233,13 +247,13 @@ def c_check(a):
             bad.append(mem.clients.problem)
         if not mem.clients.by_id:
             bad.append("no client yet: `client add NAME`")
-        e = mem.core.embedding_status()
+        e, ok = mem.core.embedding_status(), mem.meaning()
         print("store       %s" % mem.settings.db)
-        print("meaning     %s" % ("on (%s)" % e.get("model") if e.get("mode") == "local_model" else "off, search goes by words"))
+        print("meaning     %s" % ("on (%s)" % e.get("model") if ok == "ok" else "off, " + (ok if e.get("mode") == "local_model" else "search goes by words")))
         for c in mem.clients.by_id.values():
             print("client      %s, %s%s" % (c["id"], c["access"], "" if c["enabled"] else ", OFF"))
             for s in c["sources"]:
-                if s != "*" and s not in mem.hub.items:
+                if s != "*" and s not in mem.hub.items and s not in mem.settings.off:
                     bad.append("client %s may read %s, which is not a source" % (c["id"], s))
             for s in mem._misnamed(c):
                 bad.append("client %s: its hide rule names %s, which is not a source. It gets nothing until that is fixed"
@@ -247,9 +261,11 @@ def c_check(a):
         for s in mem.settings.sources:
             h = mem.hub.items.get(s["name"])
             state = h.health() if h else {"ok": False, "detail": "it could not be loaded"}
-            print("source      %s, %s" % (s["name"], "%s records" % state.get("records", "?") if state["ok"] else "NOT READABLE"))
+            print("source      %s, %s" % (s["name"], in_words(state)))
             if not state["ok"]:
                 bad.append("%s: %s" % (s["name"], state.get("detail") or "not readable"))
+        for name in mem.settings.off:
+            print("source      %s, OFF" % name)
     finally:
         mem.close()
     for b in bad:
@@ -294,6 +310,17 @@ def c_score(a):
 
 # -- text for other programs
 
+# Agents with a command of their own for this: how it begins for a server that the agent starts, and the whole of it for HTTP.
+ADD = {
+    "claude": ("claude mcp add --transport stdio --scope user chronicle --",
+               'claude mcp add --transport http --scope user chronicle %(url)s --header "Authorization: Bearer %(token)s"'),
+    "gemini": ("gemini mcp add --scope user chronicle",
+               'gemini mcp add --scope user --transport http chronicle %(url)s --header "Authorization: Bearer %(token)s"'),
+    "grok": ("grok mcp add chronicle --",
+             'grok mcp add --transport http chronicle %(url)s --header "Authorization: Bearer %(token)s"'),
+}
+
+
 def c_connect(a):
     s = Settings.load(a.home)
     if a.name not in cl.read(a.home / "clients.json"):
@@ -301,10 +328,15 @@ def c_connect(a):
     token = a.token or PLACEHOLDER
     url = a.url or "http://%s:%d/mcp" % (s.data["listen"]["host"], s.data["listen"]["port"])
     cmd = [*entry(), "--home", str(s.home), "serve", "--stdio", "--client", a.name]
-    if a.format == "claude":
+    if a.format in ADD:
         import shlex
-        print("claude mcp add --transport stdio --scope user chronicle -- " + " ".join(map(shlex.quote, cmd)) if a.stdio else
-              'claude mcp add --transport http --scope user chronicle %s --header "Authorization: Bearer %s"' % (url, token))
+        stdio, http = ADD[a.format]
+        print(stdio + " " + " ".join(map(shlex.quote, cmd)) if a.stdio else http % {"url": url, "token": token})
+    elif a.format == "codex":                               # its command takes a token only through the environment
+        q = lambda x: json.dumps(x, ensure_ascii=False)     # noqa: E731  (a JSON string is a TOML string too)
+        print("[mcp_servers.chronicle]")
+        print("command = %s\nargs = [%s]" % (q(cmd[0]), ", ".join(map(q, cmd[1:]))) if a.stdio else
+              "url = %s\nhttp_headers = { Authorization = %s }" % (q(url), q("Bearer " + token)))
     elif a.format == "hermes":
         q = json.dumps
         print("mcp_servers:\n  chronicle:")
@@ -363,6 +395,12 @@ def parser() -> argparse.ArgumentParser:
     p = add("hide", c_hide, "always hide a number of your own, such as an account number, also where no label stands beside it")
     p.add_argument("what", choices=["add", "remove", "list"])
     p.add_argument("--kind", help="what to call it: bank account or routing number, card number, government ID number, or private number")
+    p = add("source", c_source, "connect a store through its connector file: try it first, add it, turn it off or on again")
+    p.add_argument("what", choices=["try", "add", "off", "on"])
+    p.add_argument("name", help="what to call it: lower-case letters, digits, - and _")
+    p.add_argument("--connector", metavar="FILE", help="the connector's .py file. It runs as part of the server, so only a file you trust")
+    p.add_argument("--options", metavar="JSON", help="its options, such as '{\"db\": \"/path/to/letters.db\"}'")
+    p.add_argument("--client", help="with add: the agents that may read it, as NAME,NAME (not needed when there is only one)")
     p = add("serve", c_serve, "run the server over HTTP, or over stdio for one client")
     p.add_argument("--stdio", action="store_true")
     p.add_argument("--client", help="with --stdio: which client this is")
@@ -384,7 +422,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--client", required=True)
     p = add("connect", c_connect, "print what to give an agent so it can connect")
     p.add_argument("name")
-    p.add_argument("--format", choices=["claude", "hermes", "json"], default="json")
+    p.add_argument("--format", choices=["claude", "codex", "gemini", "grok", "hermes", "json"], default="json",
+                   help="claude, gemini and grok (Grok Build, formerly Cursor): a command to run; codex: lines for ~/.codex/config.toml; "
+                   "hermes: lines for its config.yaml; json: what most others take")
     p.add_argument("--stdio", action="store_true", help="the agent starts the server itself")
     p.add_argument("--url", help="the address the agent uses, when it is not this machine's")
     p.add_argument("--token", help="put it into the text (it stays in your shell history)")

@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from _tmp_support import temp_home  # noqa: E402
 
-from engine.conformance import check  # noqa: E402
+from engine.conformance import advice, check  # noqa: E402
 
 LETTERS = [
     (1, "Pottery fair", "Stalls open at nine", "2026-02-01", "2026-02-01T09:00:00Z", "inbox", "fair"),
@@ -39,6 +39,7 @@ class TestTheGuide(unittest.TestCase):
     def test_the_complete_connector(self):
         make = self.names["connector"]
         self.assertEqual(check(make, {"db": self.db}), [])
+        self.assertEqual(advice(make, {"db": self.db}), [])
         self.assertEqual(check(make, {"db": self.db, "skip_boxes": ["private"]}), [])
         c = make({"db": self.db, "skip_boxes": ["private"]})
         self.assertEqual([r["id"] for r in c.changes()["records"]], ["1", "2", "3"])

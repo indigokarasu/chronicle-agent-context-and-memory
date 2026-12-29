@@ -12,7 +12,7 @@
 [![MIT License](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 [![No required services](https://img.shields.io/badge/required_services-none-6f42c1.svg)](#why-chronicle)
 
-Version: 5.17.0.
+Version: 5.18.0.
 
 Chronicle gives your Hermes agent durable long-term memory and safer working-memory
 compression in one install. Names, preferences, decisions, and prior work stay on
@@ -72,6 +72,9 @@ Start Hermes and try this small persistence test:
 ```text
 /plugin install chronicle --marketplace indigokarasu/chronicle-agent-context-and-memory
 ```
+
+Then ask Claude to connect your messages, mail, calendar or notes, if you want it to find things there too. It shows
+you what it would read before anything is added.
 
 **Any other agent that speaks MCP**, Muse for example, can use the same memory through the memory
 server, on your computer or on a server of your own. Get the code:

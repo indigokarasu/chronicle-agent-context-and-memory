@@ -165,6 +165,38 @@ class TestNomicPrefixOnTheWire(unittest.TestCase):
                          "oversized text was double-prefixed: %r" % sent[:40])
 
 
+class TestTheWordsOfAnotherModel(unittest.TestCase):
+    """EmbeddingGemma was trained with other words than nomic. They are used only when the setting names them: a store
+    that was made without them, or with nomic's, must go on as it is."""
+
+    def sent(self, model, how, call, *texts):
+        calls = []
+
+        def answer(req, timeout=None):
+            got = json.loads(req.data.decode("utf-8"))["input"]
+            calls.extend(got if isinstance(got, list) else [got])
+            return _FakeHTTPResponse({"data": [{"embedding": [0.1] * 8, "index": i} for i in range(len(got) if isinstance(got, list) else 1)]})
+        emb = OpenAICompatEmbedder("http://localhost:1234/v1", model, 8, task_prefixes=how)
+        with mock.patch("engine.safe_http.urlopen", side_effect=answer):
+            getattr(emb, call)(*texts)
+        return calls, emb.model_tag()
+
+    def test_only_when_the_setting_names_them(self):
+        for how, query, text, tag in (
+                ("auto", "bowls", "bowls", "embeddinggemma"), (None, "bowls", "bowls", "embeddinggemma"), (False, "bowls", "bowls", "embeddinggemma"),
+                (True, "search_query: bowls", "search_document: bowls", "embeddinggemma[prefixed]"),
+                ("embeddinggemma", "task: search result | query: bowls", "title: none | text: bowls", "embeddinggemma[prefixed]")):
+            self.assertEqual(self.sent("embeddinggemma", how, "embed_query", "bowls"), ([query], tag), how)
+            self.assertEqual(self.sent("embeddinggemma", how, "embed_document", "bowls"), ([text], tag), how)
+            self.assertEqual(self.sent("embeddinggemma", how, "embed_batch", ["bowls"]), ([text], tag), how)
+        self.assertEqual(self.sent("nomic-embed-text", "auto", "embed_query", "bowls")[0], ["search_query: bowls"])
+
+    def test_a_title_keeps_its_place(self):
+        one = "title: Kiln | text: ready on Friday"
+        self.assertEqual(self.sent("embeddinggemma", "embeddinggemma", "embed_batch", [one, "title: a book"])[0],
+                         [one, "title: none | text: title: a book"])
+
+
 # ---------------------------------------------------------------------------
 # (b) hashing mode never prefixes, even for a nomic-like model name
 # ---------------------------------------------------------------------------
