@@ -40,7 +40,8 @@ TOOLS = [   # name, description, properties, required, read-only
      "close_match is false, treat the answer as not known. A question or a few keywords both work; source limits it to "
      "one source. For the latest or the coming one of something, say so in the query (\"last dentist visit\", \"next "
      "flight\", \"what is coming up\"): sources with dates then answer in the order of the date. For a day, write its date as 2027-01-05, not "
-     "\"Tuesday\", \"tomorrow\" or \"January 5\". Use it for any question whose answer "
+     "\"Tuesday\", \"tomorrow\" or \"January 5\". A source whose texts hold no dates isn't found that way: search for the "
+     "thing itself and look at its date. Use it for any question whose answer "
      "may depend on this person, also when they don't mention a memory." + SOONER,
      {"query": S, "limit": N, "source": S}, ["query"], True),
     ("memory_answer", "The few passages most likely to answer one specific question, for you to read: it does not write "
@@ -404,9 +405,9 @@ class Memory:
         gone, limit = hidden(client, name), _limit(a.get("limit"), 20)
         if gone and method == "search":
             a["limit"] = 100                              # the hidden ones must not use up a short list
-        if gone and a.get("since"):
+        if a.get("since"):                                # a bookmark from before the last hidden thing was shown again still counts
             with self.lock:
-                a["since"] = self.bookmarks.get((client["id"], name), {}).get(a["since"])
+                a["since"] = self.bookmarks.get((client["id"], name), {}).get(a["since"], None if gone else a["since"])
             if not a["since"]:
                 return {"error": "this place in the list is not known any more: start again without since"}
         r = self.hub.read(self._may(client), name, method, **a)

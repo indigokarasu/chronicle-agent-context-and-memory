@@ -294,7 +294,7 @@ def _taxes(text, a, b, about) -> bool:
 
 
 # ---- what stands before a number near the word passport or licence
-_ITS = re.compile(r"(?i)\b(?:passport|passeport|reisepass|pasaporte|travel document)\b(?:[ \t/\-]{0,3}\b(?:id|book|card|document|or|and|number|num|no|nr)\b\.?)*[^\w]{0,10}$")
+_ITS = re.compile(r"(?i)\b(?:passport|passeport|reisepass|pasaporte|travel document)\b(?:[ \t/\-]{0,3}\b(?:id|book|card|document|serial|or|and|number|num|no|nr)\b\.?)*[^\w]{0,10}$")
 _THEIRS = re.compile(r"(?i)\blicen[sc]e\b(?:[^\w\n]{0,3}\b(?:or|and|state|id|card|identification|number|num|no)\b)*[^\w]{0,12}$")
 _FAR = re.compile(r"(?i)\b(?:" + _LABEL + r"|account|acct)\b[^\d\n«»]{0,28}[^\w«»]{0,8}$")
 _CALLED = re.compile(r"(?i)\b(?:(?!(?:passport|passeport|travel|document|book|card|identification|state|its|the|or|and|id)\b)[a-z]{2,}['’]?s?[ \t]{1,3}(?:number|num|no|nr|id|code)\b"

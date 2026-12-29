@@ -468,6 +468,17 @@ class TestHide(Base):
         self.assertEqual(seen, ["3"])
         self.assertIn("start again", page(since="1")["error"])          # nor can it try ids as a bookmark
 
+    def test_a_bookmark_outlives_the_rule_it_was_made_under(self):
+        m = self.memory()
+
+        def page(**a):
+            return self.run_as(m, "phone", "connector_read", connector="letters", method="changes", limit=1, **a)
+        self.set_client("phone", hide={"letters": ["pottery"]})
+        word = page()["next"]
+        self.set_client("phone", hide={})
+        self.assertRegex(word, r"\A[a-z]{20}\Z")
+        self.assertEqual(page(since=word), page(since="1"))
+
     def test_a_persons_card_and_the_facts_a_source_proposes(self):
         m = self.memory()
         self.assertIn("pat", self.said(m, "desk", "memory_about", {"name": "Pat"}))

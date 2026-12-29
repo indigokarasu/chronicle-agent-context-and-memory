@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -14,7 +15,8 @@ from _tmp_support import temp_home
 
 from chronicle_server import clients, sources
 from chronicle_server.memory import Memory
-from chronicle_server.settings import Settings
+from chronicle_server.settings import Settings, SettingsError
+from engine.connectors import Hosted
 
 ROOT = Path(__file__).parent.parent
 CONNECTOR = "fixtures_connector.py"
@@ -77,6 +79,36 @@ class TestSource(unittest.TestCase):
         said = self.cli("source", "try", "people", "--connector", CONNECTOR, "--options", self.options)
         self.assertIn("Potter in Exampleton", said)
         self.assertNotIn("4821", said)
+
+    def test_the_newest_of_one_day_and_what_the_owner_lets_show(self):
+        rows = [{"id": "t%d" % n, "type": "trip", "title": "Trip %d" % n, "text": "Passport number: 123456789", "at": "2026-02-03T%02d:00:00" % (9 + n)} for n in range(4)]
+        self.data.write_text(json.dumps(rows), encoding="utf-8")
+        look = ("source", "try", "people", "--connector", CONNECTOR, "--options", self.options)
+        said = self.cli(*look)
+        self.assertEqual([w in said for w in ("Trip 0", "Trip 1", "Trip 2", "Trip 3", "123456789")], [False, True, True, True, False])
+        self.assertIn("4 trip; 2026-02-03 to 2026-02-03", said)
+        self.cli("init")
+        config = json.loads(self.files()["config.json"])
+        (self.home / "config.json").write_text(json.dumps({**config, "readable": ["passport"]}), encoding="utf-8")
+        self.assertIn("123456789", self.cli(*look))
+
+    def test_a_failure_does_not_show_what_the_connector_says(self):
+        class Leaky(demo.Demo):
+            def changes(self, since=None, limit=100):
+                raise RuntimeError("no entry with key-4821")
+        with mock.patch.object(sources, "_open", return_value=Hosted("people", Leaky({"data": str(self.data)}))), \
+                self.assertRaises(SettingsError) as e:
+            sources.look(self.home, "people", CONNECTOR, self.options)
+        self.assertEqual(str(e.exception), "people could not list its records (RuntimeError)")
+
+    def test_both_files_or_neither(self):
+        self.cli("init")
+        self.cli("client", "add", "desk")
+        before = self.files()
+        with mock.patch.object(clients, "save", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            sources.add(self.home, "people", str(ROOT / "tests" / CONNECTOR), self.options, ["desk"])
+        self.assertEqual(self.files(), before)
+        self.assertIn("Added people", self.add("--client", "desk"))
 
     def test_a_mistake_changes_nothing(self):
         self.assertIn("run `init` first", self.add(code=2))

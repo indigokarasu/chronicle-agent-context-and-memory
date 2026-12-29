@@ -419,7 +419,7 @@ class TestSpeed(unittest.TestCase):
 
     def test_passport_numbers_the_owner_wants_to_see(self):
         self.addCleanup(use_readable)
-        shown = ("Passport number: 123456789", "Passport No. X12345678", "Passport\nNumber\n987654321", "passport # is 123456789",
+        shown = ("Passport number: 123456789", "Passport No. X12345678", "Passport serial number 123456789", "Passport\nNumber\n987654321", "passport # is 123456789",
                  "US passport card number C12345678", "My passport: 912345678, expires 2031")
         other = ("SSN 123-45-6789", "Passport and Social Security number: 123456789", "Passport, SSN 123456789", "Passport. Driver's license number: A1234567",
                  "Passport or driver license 12345678", "Passport number 123456789. SSN: 123456789", "Passport fee, account number 123456789",

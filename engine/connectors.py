@@ -82,12 +82,12 @@ class ConnectorError(Exception):
 def _pattern(v) -> bool:
     try:
         return isinstance(v, str) and bool(v) and bool(re.compile(v))
-    except re.error:
+    except (re.error, OverflowError, RecursionError):       # "x{99999999999}", and brackets a thousand deep
         return False
 
 
 def _number(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float("inf")
 
 
 # How a source is searched and refreshed: what a config may set and a connector may suggest. (is it right, what it is)

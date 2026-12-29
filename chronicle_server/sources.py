@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from engine.connectors import ConnectorError, Hosted, load
-from engine.mask import use_companies
+from engine.mask import use_companies, use_readable
 
 from . import clients as cl
 from . import known
@@ -85,8 +85,13 @@ def add(home: Path, name: str, connector: str, options: str, who: list) -> list:
         for c in who:
             if "*" not in clients[c]["sources"] and name not in clients[c]["sources"]:
                 clients[c]["sources"] = [*clients[c]["sources"], name]
+        before = (home / "config.json").read_text(encoding="utf-8")
         write_private(home / "config.json", json.dumps(data, indent=1) + "\n")
-        cl.save(f, clients)
+        try:
+            cl.save(f, clients)
+        except BaseException:                               # both files or neither, so that it can be tried again
+            write_private(home / "config.json", before)
+            raise
     may = sorted(c["id"] for c in clients.values() if "*" in c["sources"] or name in c["sources"])
     return ["Added %s: %s." % (name, in_words(health)),
             "It may be read by: %s." % ", ".join(may) if may else "No client is there yet to read it: `client add NAME --sources %s`." % name,
@@ -127,6 +132,7 @@ def look(home: Path, name: str, connector=None, options=None) -> list:
             from .tables import TableConnector
             h = Hosted(name, TableConnector(settings._source(s, 0)))
     use_companies(**settings.data["companies"])             # the records below are shown as an agent would see them
+    use_readable(settings.data["readable"])
     known.use(settings.home, settings.hidden_key)
     health = h.health()
     out = ["%-12s%s%s" % (name, h.info["title"], ", version " + h.info["version"] if h.info["version"] else ""),
@@ -141,25 +147,27 @@ def look(home: Path, name: str, connector=None, options=None) -> list:
     try:
         while True:
             r = h.impl.changes(since, 500)
-            rows = [(str(x.get("when") or x.get("updated") or "")[:10], x) for x in r["records"] if isinstance(x, dict)]
-            for day, x in rows:
+            rows = [(str(x.get("when") or x.get("updated") or ""), x) for x in r["records"] if isinstance(x, dict)]
+            for at, x in rows:
                 kinds[str(x.get("type"))] += 1
-                days[day] += 1
+                days[at[:10]] += 1
             newest = heapq.nlargest(3, newest + rows, key=lambda x: x[0])
             partial = partial or bool(r.get("partial"))
             if not r.get("more"):
                 break
             if not r.get("next") or r["next"] == since:
-                raise ValueError("changes() says there is more but does not say where")
+                raise ConnectorError("changes() says there is more but does not say where")
             since = r["next"]
-    except Exception as e:
-        raise SettingsError("%s could not list its records (%s: %s)" % (name, type(e).__name__, e))
+    except ConnectorError as e:
+        raise SettingsError("%s could not list its records: %s" % (name, e))
+    except Exception as e:                                  # not its words: they can hold a record or an option
+        raise SettingsError("%s could not list its records (%s)" % (name, type(e).__name__))
     dated = sorted(d for d in days if d)
     out.append("%-12s%s%s%s%s" % (
         "records", ", ".join("%d %s" % (n, k) for k, n in kinds.most_common()) or "none",
         "; %s to %s" % (dated[0], dated[-1]) if dated else "", "; %d without a day" % days[""] if days[""] else "",
         "; read in part" if partial else ""))
-    for r in h._records([x for _day, x in newest], "changes"):
+    for r in h._records([x for _at, x in newest], "changes"):
         text = " ".join((r.get("text") or "").split())
         out += ["", "%s  %s  %s" % (str(r.get("when") or r.get("updated") or "no day")[:10], r["type"], r.get("title") or ""),
                 "    " + (text[:300] + (" ..." if len(text) > 300 else "") or "(no text)")]

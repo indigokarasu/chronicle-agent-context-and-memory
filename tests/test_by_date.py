@@ -204,11 +204,19 @@ class TestTheOrder(Base):
         m = self.memory(self.connector)
         self.assertEqual((self.days(m, "When was the latest fair"), self.days(m, "my next fair")), ([day(0), day(-3), day(3)], [day(0), day(3), day(-3)]))
 
+    def test_more_today_than_later(self):
+        self.store([("Fair", "Town Hall", 0), ("Fair", "Market Square", 0), ("Fair", "Harbor", 3)])
+        m = self.memory(self.connector)
+        self.assertEqual(self.days(m, "my next fair")[0], day(0))
+        self.store([("Fair", "Town Hall", 0)])
+        r = self.ask(self.memory(self.connector), "What is coming up?")
+        self.assertEqual([x["when"] for x in r["memories"]], [day(0)])
+
     def test_what_came_in_today_is_no_coming_event(self):
         mail = {**self.table, "name": "mail", "table": "mail"}
         c = sqlite3.connect(self.db)
         c.execute("CREATE TABLE mail(id INTEGER PRIMARY KEY, title TEXT, note TEXT, day TEXT)")
-        c.executemany("INSERT INTO mail(title, note, day) VALUES(?,?,?)", [("Kiln repair", "Exampleton Works", day(-n % 3 - 2)) for n in range(9)]
+        c.executemany("INSERT INTO mail(title, note, day) VALUES(?,?,?)", [("Kiln repair", "Exampleton Works", day(-1 - n % 5)) for n in range(9)]
                       + [("Kiln repair", "Exampleton Works", day(0))] * 3 + [("Wrong clock", "spam", "2999-01-01")])
         c.commit()
         c.close()

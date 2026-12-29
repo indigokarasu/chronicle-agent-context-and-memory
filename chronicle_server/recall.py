@@ -272,13 +272,15 @@ class Recall:
 
     @staticmethod
     def _from(c, dated, way) -> dict:
-        """{source: the day its order starts at}. Today is the last day and also the next one, but in a source that holds
-        little or nothing ahead, such as mail, what came in today is no coming event: there the next day is tomorrow."""
+        """{source: the day its order starts at}. Today is the last day and also the next one. But what came in today is no
+        coming event: in a source that gets something nearly every day and holds little or nothing ahead, such as mail,
+        the next day is tomorrow."""
         today = date.today()
         out = dict.fromkeys(dated, today.isoformat())
         for s in dated if way != "last" else ():
             later, now = c.execute("SELECT total(day>?), total(day=?) FROM docs WHERE source=? AND day>=?", (*[out[s]] * 2, s, out[s])).fetchone()
-            if not later or later < now:
+            if later < now and c.execute("SELECT count(DISTINCT day) FROM docs WHERE source=? AND day>=? AND day<?",
+                                         (s, (today - timedelta(days=7)).isoformat(), today.isoformat())).fetchone()[0] >= 3:
                 out[s] = (today + timedelta(days=1)).isoformat()
         return out
 

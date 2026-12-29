@@ -55,7 +55,7 @@ def freshness(c, hosted, spec):
     if as_of:
         c.execute("INSERT OR REPLACE INTO state VALUES(?,?)", ("as_of:" + hosted.name, as_of))
         c.commit()
-        if spec["stale_days"] and as_of[:10] < time.strftime("%Y-%m-%d", time.gmtime(time.time() - spec["stale_days"] * 86400)):
+        if spec["stale_days"] and as_of[:10] < time.strftime("%Y-%m-%d", time.gmtime(time.time() - min(spec["stale_days"], 18000) * 86400)):
             return "%s has nothing newer than %s" % (hosted.name, as_of[:10])
     return None
 

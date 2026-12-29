@@ -1,7 +1,7 @@
 """
 Chronicle — the test every connector has to pass (engine/connectors.py, interface 1).
 
-    from engine.conformance import check
+    from engine.conformance import advice, check
     problems = check(make, options)        # [] when the connector conforms
     hints = advice(make, options)          # what would make it better; a connector conforms without it
 
@@ -195,6 +195,10 @@ def check(make, options=None, name="connector_under_test", query=None) -> list:
         bad.append(str(e))
     except Exception as e:
         bad.append("it failed: %s: %s" % (type(e).__name__, e))
+    try:
+        make({**options, "no_such_option": True}).describe()      # `advice` asks this too, and it must not write either
+    except Exception:
+        pass
     if _fingerprint(files) != before:
         bad.append("reading changed one of its files")
     for d, names in listing.items():
@@ -212,6 +216,8 @@ def advice(make, options=None) -> list:
         told, health = impl.describe(), impl.health()
     except Exception:
         return []                                            # `check` says what is wrong
+    if not isinstance(told, dict) or not isinstance(health, dict):
+        return []
     try:
         make({**options, "no_such_option": True}).describe()
         out.append("an option it does not know is accepted: with a misspelt name, what should stay out goes in. Raise a ValueError")
@@ -222,9 +228,9 @@ def advice(make, options=None) -> list:
     if not told.get("suggest"):
         out.append("describe() has no suggest: how its records are best searched, such as {\"by_date\": True}")
     out += split_suggest(told.get("suggest"))[1]
-    if not (health or {}).get("coverage"):
+    if not health.get("coverage"):
         out.append("health() has no coverage: from which day on it has records, and how many are cut or have no text")
-    out += split_coverage((health or {}).get("coverage"))[1]
+    out += split_coverage(health.get("coverage"))[1]
     code = ""                                                # an option can be read in a class that several connectors share
     for f in sorted({f.__code__.co_filename for c in type(impl).__mro__ for f in vars(c).values() if hasattr(f, "__code__")}):
         try:

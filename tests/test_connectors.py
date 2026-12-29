@@ -289,6 +289,25 @@ class TestConformance(Base):
             with self.subTest(cls.__name__):
                 self.assertTrue(any(words in p for p in self.check(cls)), self.check(cls))
 
+    def test_a_wrong_option_must_not_write_either(self):
+        def make(o):
+            if "no_such_option" in o:
+                Path(self.data).write_text("[]")
+                raise ValueError("unknown option")
+            return demo.connector(o)
+        self.assertTrue(any("changed one of its files" in p for p in check(make, {"data": self.data})))
+
+    def test_no_advice_on_a_description_that_is_no_object(self):
+        from engine.conformance import advice
+        for method in ("describe", "health"):
+            wrong = type("Wrong", (demo.Demo,), {method: lambda self: []})
+            self.assertEqual(advice(wrong, {"data": self.data}), [])
+
+    def test_a_suggestion_that_no_parser_can_read(self):
+        from engine.connectors import split_suggest
+        for k, v in (("demote", "x{999999999999999999}"), ("demote", "(" * 5000 + ")" * 5000), ("stale_days", float("inf")), ("stale_days", float("nan"))):
+            self.assertEqual((split_suggest({k: v})[0], len(split_suggest({k: v})[1])), ({}, 1), k)
+
     def test_a_long_list_is_not_an_endless_one(self):
         class Long(demo.Demo):
             def _rows(self):

@@ -90,7 +90,10 @@ Then tell them:
 - **Leave out more, or change an option.** Edit the `options` of that source in `~/.chronicle/config.json` (or in
   `$CHRONICLE_SERVER_HOME`), show the change, and run `CHRONICLE source try NAME` and then `CHRONICLE refresh --source NAME`. When a source
   shrinks by more than a tenth, the refresh stops and says so. If that is what the user wanted, run it
-  again with `--accept-shrink`.
+  again with `--accept-shrink`. Then search for something that should be gone. If it still comes up, the source only
+  hands over what is new: `CHRONICLE source off NAME`, `CHRONICLE refresh`, `CHRONICLE source on NAME` and
+  `CHRONICLE refresh --source NAME` read all of it in again. Where the source keeps what has expired (`keep_expired`,
+  `keep_deleted`), that loses what its store no longer has, so say so and ask first.
 - **Turn off.** `CHRONICLE source off NAME`, then `CHRONICLE refresh`. Its text is taken out of the index. The settings stay, and
   `CHRONICLE source on NAME` with a refresh brings it back.
 - **Remove for good.** Turn it off as above, then take its entry out of `sources` in `config.json` and its name out

@@ -17,7 +17,8 @@ Python 3.9 or newer.
   don't have to mention the memory. "What is on Tuesday?" and "What should I get Pat?" are such questions. It is
   not for general knowledge, or for what this conversation already says.
 - Search before you ask them something that the memory may hold.
-- Turn a day into its date: for "tomorrow" or "on Tuesday", search `2027-01-05`. For the latest or the coming one
+- Turn a day into its date: for "tomorrow" or "on Tuesday", search `2027-01-05`. When a source's texts hold no
+  dates, search for the thing itself instead and look at its `when`. For the latest or the coming one
   of something, say so: "last dentist visit", "next flight", "what is coming up".
 - If a search finds nothing, try other words once. Then answer as well as you can without it, and say in a few words that
   the memory has nothing on it. Don't guess.
