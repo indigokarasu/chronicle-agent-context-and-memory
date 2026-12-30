@@ -18,20 +18,6 @@ Chronicle gives your Hermes agent durable long-term memory and safer working-mem
 compression in one install. Names, preferences, decisions, and prior work stay on
 your machine in SQLite; relevant memories come back when they are useful.
 
-## Why Chronicle
-
-- **Local by default.** No account, API key, or hosted memory service is required, and
-  memory content never leaves the host unless you set `embeddings.allow_remote` or
-  `extraction.llm.allow_remote` to true ([where memory is allowed to go](docs/security.md)).
-- **Survives context compression.** Chronicle persists a span before the context
-  engine evicts it, then rehydrates relevant memory later.
-- **Inspectable and correctable.** Memories are event-sourced with provenance,
-  history, correction, forgetting, and access-control tools.
-- **Honest when evidence is weak.** Retrieval can fall back to captured turns and
-  abstains instead of confidently inventing an answer.
-- **Works without an embedding model.** Full-text recall remains available; a local
-  OpenAI-compatible embedding server can improve semantic recall when present.
-
 ## Try it in two minutes
 
 ```bash
@@ -96,6 +82,20 @@ Then add this to the agent's MCP settings, with the full path of your copy in pl
 The first start creates the memory in `~/.chronicle`. Several agents can share it, each with its own
 limits. [The guide](docs/server.md) covers sharing, running it on a server, and connecting other data.
 What it keeps and sends is on the [privacy page](docs/privacy.md).
+
+## Why Chronicle
+
+- **Local by default.** No account, API key, or hosted memory service is required, and
+  memory content never leaves the host unless you set `embeddings.allow_remote` or
+  `extraction.llm.allow_remote` to true ([where memory is allowed to go](docs/security.md)).
+- **Survives context compression.** Chronicle persists a span before the context
+  engine evicts it, then rehydrates relevant memory later.
+- **Inspectable and correctable.** Memories are event-sourced with provenance,
+  history, correction, forgetting, and access-control tools.
+- **Honest when evidence is weak.** Retrieval can fall back to captured turns and
+  abstains instead of confidently inventing an answer.
+- **Works without an embedding model.** Full-text recall remains available; a local
+  OpenAI-compatible embedding server can improve semantic recall when present.
 
 ## What you get
 
